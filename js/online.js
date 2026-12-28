@@ -1,6 +1,9 @@
 /* ============================================================
    大富翁 3D · online.js
    联机房间：PeerJS 公共信令 + WebRTC P2P 星型房间
+   - 房主浏览器为权威端：维护成员、运行游戏引擎、广播状态 / 骰子 / 弹窗 / 播报
+   - 客人只发送操作意图，接收快照后渲染
+   - 纯静态页面即可运行，适合 GitHub Pages
    ============================================================ */
 (function () {
   'use strict';
@@ -15,13 +18,13 @@
   };
 
   var handlers = {};
-  var mode = 'offline';
+  var mode = 'offline';          // offline | host | guest
   var peer = null;
   var hostConn = null;
   var roomCode = '';
   var mySlot = -1;
   var me = { name: '', colorId: '' };
-  var members = [];
+  var members = [];              // 房主端含 conn；客人端为公开列表
   var started = false;
   var logs = [];
   var logSeq = 0;
@@ -78,6 +81,7 @@
     emit('members', publicMembers());
   }
 
+  /* ---------------- 播报日志（房主记录并广播） ---------------- */
   function addLog(entry) {
     if (!entry || typeof entry.text !== 'string') return;
     if (entry.id != null) {
@@ -100,6 +104,7 @@
   }
   function resetLogs() { logs = []; logSeq = 0; }
 
+  /* ---------------- 房间创建（房主） ---------------- */
   function sanitizeName(raw, list) {
     var n = String(raw == null ? '' : raw).trim().replace(/\s+/g, ' ').slice(0, 8);
     if (!n) n = '玩家';
@@ -155,7 +160,14 @@
       if (members.length >= MAX_PLAYERS) { sendTo(conn, { type: 'denied', reason: 'room_full' }); setTimeout(function () { cleanConn(conn); }, 300); return; }
       var slot = firstFreeSlot();
       if (slot < 0) { sendTo(conn, { type: 'denied', reason: 'room_full' }); return; }
-      var m = { slot: slot, name: sanitizeName(msg.name, members), colorId: pickColorId(msg.colorId, members), host: false, connected: true, conn: conn };
+      var m = {
+        slot: slot,
+        name: sanitizeName(msg.name, members),
+        colorId: pickColorId(msg.colorId, members),
+        host: false,
+        connected: true,
+        conn: conn
+      };
       members.push(m);
       members.sort(function (a, b) { return a.slot - b.slot; });
       sendTo(conn, { type: 'welcome', slot: m.slot, code: roomCode, list: publicMembers() });
@@ -240,6 +252,7 @@
     attempt();
   }
 
+  /* ---------------- 加入房间（客人） ---------------- */
   function failJoin(msg) {
     if (joinSettled) return;
     joinSettled = true;
@@ -366,6 +379,7 @@
     });
   }
 
+  /* ---------------- 房主广播 ---------------- */
   function scheduleState(state, delay) {
     if (mode !== 'host' || !started || !state) return;
     clearTimeout(stateTimer);
@@ -398,6 +412,7 @@
     broadcast({ type: 'modal', open: !!open, html: String(html || '') });
   }
 
+  /* ---------------- 客人发送 ---------------- */
   function sendIntent(action) {
     if (mode !== 'guest' || !hostConn || !hostConn.open) return false;
     return sendTo(hostConn, { type: 'intent', action: action });
@@ -411,6 +426,7 @@
     return sendTo(hostConn, { type: 'modalInput', path: payload.path, value: payload.value, checked: payload.checked, ev: payload.ev });
   }
 
+  /* ---------------- 离开 / 关闭 ---------------- */
   function leave(silent) {
     var prevMode = mode;
     clearTimeout(stateTimer);

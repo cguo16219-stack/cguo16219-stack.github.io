@@ -56,6 +56,7 @@ window.Scene3D = (function () {
   var hoverClient = { x: 0, y: 0 };
   var lastHoverIdx = -2;
   var startTime = 0;
+  var loopLastNow = 0;
   var maxAniso = 1;
 
   var sharedGeo = null;
@@ -63,6 +64,275 @@ window.Scene3D = (function () {
   var grainCanvas = null;
   var cloudLayer = null;
   var cloudItems = [];
+
+  /* ---------------- 场景可点击互动：阻尼弹簧（压缩回弹 + 摇晃 / 飘动） ---------------- */
+  var interactTargets = [];
+  var interactPickables = [];
+  var interactSeq = 0;
+  var FLAG_WAVE_DUR = 3.0, FLAG_WAVE_AMP = 0.15;
+  var INTERACT_DEFS = {
+    // k / zeta：压缩弹簧刚度与阻尼比；sway：摆动弹簧；cloud 额外有弹跳
+    // v13：整体放大反馈幅度，并保留略欠阻尼的衰减尾段，让压缩回弹与晃动更明显但仍有弹性物理感
+    tree:     { k: 140, zeta: 0.24, compPeak: 0.16,  swayK: 38, swayZeta: 0.16, swayPeak: 0.16 },
+    bush:     { k: 145, zeta: 0.25, compPeak: 0.155, swayK: 48, swayZeta: 0.17, swayPeak: 0.085 },
+    building: { k: 155, zeta: 0.30, compPeak: 0.095, swayK: 58, swayZeta: 0.17, swayPeak: 0.035 },
+    token:    { k: 180, zeta: 0.24, compPeak: 0.18,  swayK: 72, swayZeta: 0.18, swayPeak: 0.058 },
+    cloud:    { k: 48,  zeta: 0.30, compPeak: 0.105, swayK: 32, swayZeta: 0.23, swayPeak: 0.11,  bounceK: 28, bouncePeak: 0.26, bounceZeta: 0.27 },
+    flag:     { k: 0,   zeta: 0.3,  compPeak: 0,     swayK: 46, swayZeta: 0.21, swayPeak: 0.07 }
+  };
+
+  function registerTarget(root, opts) {
+    if (!root) return null;
+    var node = opts.node || root;
+    var def = INTERACT_DEFS[opts.kind] || {};
+    var t = {
+      id: ++interactSeq, kind: opts.kind, root: root, node: node,
+      baseScale: { x: node.scale.x, y: node.scale.y, z: node.scale.z },
+      baseRot: { x: node.rotation.x, y: node.rotation.y, z: node.rotation.z },
+      k: def.k || 0, zeta: def.zeta || 0.3, compPeak: def.compPeak || 0,
+      swayK: def.swayK || 0, swayZeta: def.swayZeta || 0.18, swayPeak: def.swayPeak || 0,
+      bounceK: def.bounceK || 0, bounceZeta: def.bounceZeta || 0.22, bouncePeak: def.bouncePeak || 0,
+      comp: 0, compVel: 0, swayX: 0, swayZ: 0, swayVX: 0, swayVZ: 0, bounce: 0, bounceVel: 0,
+      active: false, dead: false, cloud: !!opts.cloud, clickHeight: opts.clickHeight == null ? 0.3 : opts.clickHeight,
+      token: opts.token || null, flagInfo: opts.flagInfo || null,
+      waveT: -1, wavePhase: Math.random() * Math.PI * 2, meshes: [],
+      peakComp: 0, peakSway: 0, peakBounce: 0, peakFlagDisp: 0
+    };
+    root.userData.interactTarget = t;
+    root.traverse(function (o) {
+      if (o.isMesh) {
+        o.userData.interactTarget = t;
+        interactPickables.push(o);
+        t.meshes.push(o);
+      }
+    });
+    interactTargets.push(t);
+    return t;
+  }
+
+  function detachTarget(t) {
+    if (!t || t.dead) return;
+    t.dead = true; t.active = false;
+    restoreTargetPose(t);
+    for (var i = 0; i < t.meshes.length; i++) {
+      var mi = interactPickables.indexOf(t.meshes[i]);
+      if (mi >= 0) interactPickables.splice(mi, 1);
+    }
+    var ti = interactTargets.indexOf(t);
+    if (ti >= 0) interactTargets.splice(ti, 1);
+    if (t.root && t.root.userData) t.root.userData.interactTarget = null;
+    t.meshes = [];
+  }
+
+  function unregisterRoot(root) {
+    if (!root) return;
+    // 归属标记的旗帜挂在 ownerRoot 子节点上，因此需要连同后代目标一起注销
+    if (root.userData && root.userData.interactTarget) detachTarget(root.userData.interactTarget);
+    root.traverse(function (o) {
+      if (o !== root && o.userData && o.userData.interactTarget) detachTarget(o.userData.interactTarget);
+    });
+  }
+
+  function restoreFlagWave(t) {
+    var info = t.flagInfo;
+    if (!info) return;
+    info.geo.attributes.position.array.set(info.basePos);
+    info.geo.attributes.position.needsUpdate = true;
+    info.geo.computeVertexNormals();
+    info.geo.attributes.normal.needsUpdate = true;
+  }
+
+  function restoreTargetPose(t) {
+    if (t.kind === 'flag') restoreFlagWave(t);
+    if (t.cloud) {
+      t.node.rotation.x = 0; t.node.rotation.z = 0;
+      return;
+    }
+    t.node.scale.set(t.baseScale.x, t.baseScale.y, t.baseScale.z);
+    t.node.rotation.x = t.baseRot.x;
+    t.node.rotation.y = t.baseRot.y;
+    t.node.rotation.z = t.baseRot.z;
+    t.comp = 0; t.compVel = 0; t.swayX = 0; t.swayZ = 0; t.swayVX = 0; t.swayVZ = 0; t.bounce = 0; t.bounceVel = 0;
+  }
+
+  function cancelInteractionRoot(root) {
+    if (!root) return;
+    var t = root.userData.interactTarget;
+    if (!t || !t.active) return;
+    t.active = false;
+    if (t.kind === 'flag') { restoreFlagWave(t); t.waveT = -1; }
+    restoreTargetPose(t);
+  }
+
+  function applyFlagWave(t, time) {
+    var info = t.flagInfo;
+    if (!info) return;
+    var arr = info.geo.attributes.position.array, base = info.basePos;
+    var env = Math.exp(-time * 2.1) * (1 - Math.exp(-time * 26));
+    var amp = env * FLAG_WAVE_AMP;
+    var ph = t.wavePhase;
+    for (var i = 0; i < base.length; i += 3) {
+      var x0 = base[i], y0 = base[i + 1], z0 = base[i + 2];
+      var u = clamp(x0 / 0.38, 0, 1);
+      var w = Math.pow(u, 1.25);
+      var w1 = Math.sin(x0 * 25 - time * 27 + ph);
+      var w2 = Math.sin(x0 * 13 - time * 15 + ph * 0.6 + 1.1);
+      var dz = (w1 * 0.85 + w2 * 0.35) * amp * w;
+      arr[i] = x0;
+      arr[i + 1] = y0 + Math.sin(x0 * 18 - time * 21 + ph * 0.8) * amp * 0.55 * w;
+      arr[i + 2] = z0 + dz;
+      if (Math.abs(dz) > t.peakFlagDisp) t.peakFlagDisp = Math.abs(dz);
+    }
+    var pos = info.geo.attributes.position;
+    pos.needsUpdate = true;
+    info.geo.computeVertexNormals();
+    info.geo.attributes.normal.needsUpdate = true;
+  }
+
+  function pickInteractAt(ndcX, ndcY) {
+    if (!raycaster || !camera || !interactPickables.length) return null;
+    raycaster.setFromCamera({ x: ndcX, y: ndcY }, camera);
+    var hits = raycaster.intersectObjects(interactPickables, false);
+    for (var i = 0; i < hits.length; i++) {
+      var t = hits[i].object && hits[i].object.userData ? hits[i].object.userData.interactTarget : null;
+      if (!t || t.dead) continue;
+      if (!t.root.visible) continue;
+      return { target: t, point: hits[i].point, object: hits[i].object };
+    }
+    return null;
+  }
+
+  function pickInteractAtClient(cx, cy) {
+    if (!canvas) return null;
+    var rect = canvas.getBoundingClientRect();
+    if (!rect.width || !rect.height) return null;
+    return pickInteractAt(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+  }
+
+  function pokeTarget(t, hitPoint) {
+    if (!t || t.dead || !t.root.visible) return false;
+    if (t.kind === 'building' && t.root.scale.x < 0.88) return false; // 新建动画中不打断
+    t.peakComp = 0; t.peakSway = 0; t.peakBounce = 0; t.peakFlagDisp = 0;
+    if (t.token) cancelIdle(t.token, true);
+    // 以镜头指向物体的水平方向为主，叠加一点随机切向，点击不同位置倾倒方向自然不同
+    var dx = hitPoint ? hitPoint.x - camera.position.x : 0.707;
+    var dz = hitPoint ? hitPoint.z - camera.position.z : 0.707;
+    var ang = Math.atan2(dz, dx) + (Math.random() - 0.5) * 0.8;
+    var ux = Math.cos(ang), uz = Math.sin(ang);
+    if (t.compPeak > 0) {
+      var om = Math.sqrt(t.k);
+      t.compVel += t.compPeak * om * 1.58;
+    }
+    if (t.swayPeak > 0) {
+      var os = Math.sqrt(t.swayK);
+      // 绕局部 z 轴倾斜会把树顶推向 -x，绕局部 x 轴倾斜推向 +z
+      t.swayVZ += (-ux * t.swayPeak) * os * 1.58;
+      t.swayVX += ( uz * t.swayPeak) * os * 1.58;
+    }
+    if (t.bouncePeak > 0) {
+      var ob = Math.sqrt(t.bounceK);
+      t.bounceVel += t.bouncePeak * ob * 1.58;
+    }
+    if (t.kind === 'flag') {
+      t.waveT = 0;
+      t.wavePhase = Math.random() * Math.PI * 2;
+    }
+    t.active = true;
+    return true;
+  }
+
+  function stepInteractions(dt) {
+    if (!dt || dt <= 0) return;
+    // 固定小步长积分（h ≤ 14ms）：低帧率设备上也能按真实时间完成回弹，不会慢动作或发散
+    var steps = Math.max(1, Math.ceil(dt / 0.014));
+    var h = dt / steps;
+    for (var i = 0; i < interactTargets.length; i++) {
+      var t = interactTargets[i];
+      if (!t.active || t.dead) continue;
+      var compRest = t.compPeak <= 0;
+      var swayRest = t.swayPeak <= 0;
+      var bounceRest = t.bouncePeak <= 0;
+      var kc = t.k, dc = 2 * t.zeta * Math.sqrt(kc);
+      var ks = t.swayK, ds = 2 * t.swayZeta * Math.sqrt(ks);
+      var kb = t.bounceK, db = 2 * t.bounceZeta * Math.sqrt(kb);
+      for (var s = 0; s < steps; s++) {
+        if (!compRest) {
+          t.compVel += (-kc * t.comp - dc * t.compVel) * h;
+          t.comp += t.compVel * h;
+        }
+        if (!swayRest) {
+          t.swayVX += (-ks * t.swayX - ds * t.swayVX) * h;
+          t.swayX += t.swayVX * h;
+          t.swayVZ += (-ks * t.swayZ - ds * t.swayVZ) * h;
+          t.swayZ += t.swayVZ * h;
+        }
+        if (!bounceRest) {
+          t.bounceVel += (-kb * t.bounce - db * t.bounceVel) * h;
+          t.bounce += t.bounceVel * h;
+        }
+        if (t.kind === 'flag' && t.waveT >= 0) t.waveT += h;
+        if (t.comp > t.peakComp) t.peakComp = t.comp;
+        var psw = Math.max(Math.abs(t.swayX), Math.abs(t.swayZ));
+        if (psw > t.peakSway) t.peakSway = psw;
+        if (Math.abs(t.bounce) > t.peakBounce) t.peakBounce = Math.abs(t.bounce);
+      }
+      // 防止连点时振幅无限叠加
+      if (!compRest) {
+        var cmax = t.compPeak * 1.45;
+        if (t.comp > cmax) { t.comp = cmax; if (t.compVel > 0) t.compVel = 0; }
+        if (t.comp < -cmax) { t.comp = -cmax; if (t.compVel < 0) t.compVel = 0; }
+      }
+      if (!swayRest) {
+        var smax = t.swayPeak * 1.65;
+        if (t.swayX > smax) { t.swayX = smax; t.swayVX = 0; }
+        if (t.swayX < -smax) { t.swayX = -smax; t.swayVX = 0; }
+        if (t.swayZ > smax) { t.swayZ = smax; t.swayVZ = 0; }
+        if (t.swayZ < -smax) { t.swayZ = -smax; t.swayVZ = 0; }
+      }
+      var compDone = compRest || (Math.abs(t.comp) < 0.0007 && Math.abs(t.compVel) < 0.008);
+      if (compDone && !compRest) { t.comp = 0; t.compVel = 0; }
+      var swayDone = swayRest || (Math.abs(t.swayX) < 0.0005 && Math.abs(t.swayVX) < 0.004 && Math.abs(t.swayZ) < 0.0005 && Math.abs(t.swayVZ) < 0.004);
+      if (swayDone && !swayRest) { t.swayX = 0; t.swayZ = 0; t.swayVX = 0; t.swayVZ = 0; }
+      var bounceDone = bounceRest || (Math.abs(t.bounce) < 0.0008 && Math.abs(t.bounceVel) < 0.008);
+      if (bounceDone && !bounceRest) { t.bounce = 0; t.bounceVel = 0; }
+
+      if (t.kind === 'flag') {
+        if (t.waveT >= 0) {
+          if (t.waveT >= FLAG_WAVE_DUR) { restoreFlagWave(t); t.waveT = -1; }
+          else applyFlagWave(t, t.waveT);
+        }
+      }
+      if (t.cloud) {
+        // 云朵的轨道位置每帧由云层动画写入，这里只叠加柔和的弹性形变与晃动
+        if (!compDone) {
+          var cs = t.node.scale.x;
+          t.node.scale.set(cs * (1 + t.comp * 0.5), cs * (1 - t.comp), cs * (1 + t.comp * 0.5));
+        }
+        t.node.rotation.x = t.swayX;
+        t.node.rotation.z = t.swayZ;
+        if (!bounceDone) t.node.position.y += t.bounce;
+      } else {
+        var sx = t.baseScale.x * (1 + t.comp * 0.52);
+        var sy = t.baseScale.y * (1 - t.comp);
+        var sz = t.baseScale.z * (1 + t.comp * 0.52);
+        t.node.scale.set(sx, sy, sz);
+        t.node.rotation.x = t.baseRot.x + t.swayX;
+        t.node.rotation.z = t.baseRot.z + t.swayZ;
+      }
+      var waveActive = t.kind === 'flag' && t.waveT >= 0;
+      if (compDone && swayDone && bounceDone && !waveActive) {
+        t.active = false;
+        if (t.cloud) {
+          t.node.rotation.x = 0; t.node.rotation.z = 0;
+        } else {
+          t.node.scale.set(t.baseScale.x, t.baseScale.y, t.baseScale.z);
+          t.node.rotation.x = t.baseRot.x;
+          t.node.rotation.y = t.baseRot.y;
+          t.node.rotation.z = t.baseRot.z;
+        }
+      }
+    }
+  }
 
   var FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Heiti SC", sans-serif';
 
@@ -674,6 +944,7 @@ window.Scene3D = (function () {
       g.position.set(Math.cos(d.a) * d.r, d.y, Math.sin(d.a) * d.r);
       cloudLayer.add(g);
       cloudItems.push({ group: g, a0: d.a, r: d.r, y: d.y, speed: d.sp, phase: d.phase, spin0: d.spin });
+      registerTarget(g, { kind: 'cloud', node: g, cloud: true, clickHeight: 0.12 });
     });
     scene.add(cloudLayer);
   }
@@ -691,17 +962,25 @@ window.Scene3D = (function () {
     g.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
     g.position.set(x, 0.32, z);
     scene.add(g);
+    registerTarget(g, { kind: 'tree', clickHeight: 0.85 * (s || 1) });
     return g;
   }
 
   function addBush(x, z, colorHex, s) {
-    var m = new THREE.Mesh(new THREE.SphereGeometry(0.34 * (s || 1), 12, 10),
+    s = s || 1;
+    // 独立 Group，原点放在广场草地表面，点击时围绕根部压缩 / 倾斜摇晃
+    var g = new THREE.Group();
+    g.position.set(x, 0.32, z);
+    var m = new THREE.Mesh(new THREE.SphereGeometry(0.34 * s, 14, 11),
       new THREE.MeshStandardMaterial({ color: colorHex, roughness: 0.93, metalness: 0 }));
     m.scale.y = 0.72;
-    m.position.set(x, 0.45, z);
+    m.position.y = 0.13;
     m.castShadow = true;
     m.receiveShadow = true;
-    scene.add(m);
+    g.add(m);
+    scene.add(g);
+    registerTarget(g, { kind: 'bush', clickHeight: 0.13 + 0.12 * s });
+    return g;
   }
 
   function buildPlaza() {
@@ -821,32 +1100,56 @@ window.Scene3D = (function () {
       return mesh;
     }
 
-    // 圆冠卡通树：树干 + 几团饱满的球形树冠
+    // 圆冠卡通树：树干 + 几团饱满的球形树冠（独立 Group，便于从树根处整体压缩与摇晃）
+    function treePart(g, geometry, material, lx, ly, lz, sx, sy, sz, ry) {
+      var mesh = new THREE.Mesh(geometry, material);
+      mesh.position.set(lx, ly, lz);
+      mesh.scale.set(sx, sy, sz);
+      if (ry) mesh.rotation.y = ry;
+      mesh.castShadow = true; mesh.receiveShadow = true;
+      g.add(mesh);
+      return mesh;
+    }
     function roundTree(x, z, s, v) {
       var ry = rnd() * Math.PI * 2;
-      M(geo.cyl, MAT.trunk, x, GY + 0.26 * s, z, 0.105 * s, 0.52 * s, 0.105 * s, ry);
-      M(geo.sph, MAT.leaf[v % 4], x, GY + 0.8 * s, z, 0.52 * s, 0.48 * s, 0.52 * s, ry);
-      M(geo.sph, MAT.leaf[(v + 1) % 4], x + 0.27 * s * Math.cos(ry), GY + 0.7 * s, z + 0.27 * s * Math.sin(ry), 0.34 * s, 0.32 * s, 0.34 * s, ry);
-      M(geo.sph, MAT.leaf[(v + 2) % 4], x - 0.21 * s * Math.cos(ry), GY + 0.76 * s, z - 0.21 * s * Math.sin(ry), 0.3 * s, 0.28 * s, 0.3 * s, ry);
-      M(geo.sph, MAT.leaf[(v + 3) % 4], x + 0.04 * s, GY + 1.15 * s, z - 0.03 * s, 0.29 * s, 0.27 * s, 0.29 * s, ry);
+      var g = new THREE.Group();
+      g.position.set(x, GY, z);
+      treePart(g, geo.cyl, MAT.trunk, 0, 0.26 * s, 0, 0.105 * s, 0.52 * s, 0.105 * s, ry);
+      treePart(g, geo.sph, MAT.leaf[v % 4], 0, 0.8 * s, 0, 0.52 * s, 0.48 * s, 0.52 * s, ry);
+      treePart(g, geo.sph, MAT.leaf[(v + 1) % 4], 0.27 * s * Math.cos(ry), 0.7 * s, 0.27 * s * Math.sin(ry), 0.34 * s, 0.32 * s, 0.34 * s, ry);
+      treePart(g, geo.sph, MAT.leaf[(v + 2) % 4], -0.21 * s * Math.cos(ry), 0.76 * s, -0.21 * s * Math.sin(ry), 0.3 * s, 0.28 * s, 0.3 * s, ry);
+      treePart(g, geo.sph, MAT.leaf[(v + 3) % 4], 0.04 * s, 1.15 * s, -0.03 * s, 0.29 * s, 0.27 * s, 0.29 * s, ry);
+      eco.add(g);
+      registerTarget(g, { kind: 'tree', clickHeight: 0.78 * s });
+      return g;
     }
 
-    // 三层塔松
+    // 三层塔松（独立 Group，以树干底部为轴心）
     function pine(x, z, s, v) {
       var ry = rnd() * Math.PI * 2;
-      M(geo.cyl, MAT.trunk, x, GY + 0.18 * s, z, 0.075 * s, 0.36 * s, 0.075 * s, ry);
-      M(geo.cone, MAT.pine[v % 3], x, GY + 0.62 * s, z, 0.5 * s, 0.62 * s, 0.5 * s, ry);
-      M(geo.cone, MAT.pine[(v + 1) % 3], x, GY + 0.98 * s, z, 0.39 * s, 0.54 * s, 0.39 * s, ry);
-      M(geo.cone, MAT.pine[(v + 2) % 3], x, GY + 1.32 * s, z, 0.27 * s, 0.46 * s, 0.27 * s, ry);
+      var g = new THREE.Group();
+      g.position.set(x, GY, z);
+      treePart(g, geo.cyl, MAT.trunk, 0, 0.18 * s, 0, 0.075 * s, 0.36 * s, 0.075 * s, ry);
+      treePart(g, geo.cone, MAT.pine[v % 3], 0, 0.62 * s, 0, 0.5 * s, 0.62 * s, 0.5 * s, ry);
+      treePart(g, geo.cone, MAT.pine[(v + 1) % 3], 0, 0.98 * s, 0, 0.39 * s, 0.54 * s, 0.39 * s, ry);
+      treePart(g, geo.cone, MAT.pine[(v + 2) % 3], 0, 1.32 * s, 0, 0.27 * s, 0.46 * s, 0.27 * s, ry);
+      eco.add(g);
+      registerTarget(g, { kind: 'tree', clickHeight: 0.86 * s });
+      return g;
     }
 
-    // 圆滚滚的灌木
+    // 圆滚滚的灌木：包成独立 Group（原点在根部），可点击压缩回弹并轻微摇晃
     function bush(x, z, s, mIdx) {
       var ry = rnd() * Math.PI * 2;
       var mt = MAT.bush[mIdx % 3];
-      M(geo.sph, mt, x, GY + 0.26 * s, z, 0.42 * s, 0.32 * s, 0.42 * s, ry);
-      M(geo.sph, mt, x + 0.34 * s * Math.cos(ry), GY + 0.2 * s, z + 0.34 * s * Math.sin(ry), 0.28 * s, 0.24 * s, 0.28 * s, ry);
-      M(geo.sph, MAT.bush[(mIdx + 1) % 3], x - 0.03 * s, GY + 0.4 * s, z + 0.02 * s, 0.26 * s, 0.22 * s, 0.26 * s, ry);
+      var g = new THREE.Group();
+      g.position.set(x, GY, z);
+      treePart(g, geo.sph, mt, 0, 0.26 * s, 0, 0.42 * s, 0.32 * s, 0.42 * s, ry);
+      treePart(g, geo.sph, mt, 0.34 * s * Math.cos(ry), 0.2 * s, 0.34 * s * Math.sin(ry), 0.28 * s, 0.24 * s, 0.28 * s, ry);
+      treePart(g, geo.sph, MAT.bush[(mIdx + 1) % 3], -0.03 * s, 0.4 * s, 0.02 * s, 0.26 * s, 0.22 * s, 0.26 * s, ry);
+      eco.add(g);
+      registerTarget(g, { kind: 'bush', clickHeight: 0.3 * s });
+      return g;
     }
 
     // 小雏菊丛
@@ -1637,7 +1940,10 @@ window.Scene3D = (function () {
 
   function rebuildBuildings(i, st, animate) {
     var tm = tileMeshes[i];
-    for (var k = 0; k < tm.buildings.length; k++) tm.buildRoot.remove(tm.buildings[k]);
+    for (var k = 0; k < tm.buildings.length; k++) {
+      unregisterRoot(tm.buildings[k]);
+      tm.buildRoot.remove(tm.buildings[k]);
+    }
     tm.buildings = [];
     var b = (st && st.build && C.buildings && C.buildings[st.build]) ? st.build : null;
     if (!b) { tm.buildShown = null; return; }
@@ -1652,6 +1958,7 @@ window.Scene3D = (function () {
     obj.rotation.y = Math.PI / 4;        // 正面 +z 朝向相机（CAM_AZ = 45°）
     tm.buildRoot.add(obj);
     tm.buildings.push(obj);
+    registerTarget(obj, { kind: 'building', clickHeight: lv >= 3 ? 0.72 : 0.58 });
     if (animate) {
       obj.scale.set(0.01, 0.01, 0.01);
       tween(0.34, function (e) {
@@ -1679,6 +1986,30 @@ window.Scene3D = (function () {
     return o;
   }
 
+  /* 带细分网格的三角旗面：可逐顶点做布料飘动，靠杆一端固定、旗尖摆幅最大 */
+  function makeFlagPennantGeo() {
+    var W = 0.38, H = 0.105, SW = 12, SH = 2;
+    var pos = [], idx = [];
+    for (var i = 0; i <= SW; i++) {
+      var u = i / SW, hh = H * (1 - u);
+      for (var j = 0; j <= SH; j++) {
+        var v = j / SH;
+        pos.push(u * W, (v - 0.5) * 2 * hh, 0);
+      }
+    }
+    for (var ix = 0; ix < SW; ix++) {
+      for (var jx = 0; jx < SH; jx++) {
+        var a = ix * (SH + 1) + jx, b = (ix + 1) * (SH + 1) + jx, c = b + 1, d = a + 1;
+        idx.push(a, b, d, b, c, d);
+      }
+    }
+    var g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  }
+
   function makeOwnerFlag(cdef) {
     var mats = ownerMats(cdef);
     var g = new THREE.Group();
@@ -1686,11 +2017,13 @@ window.Scene3D = (function () {
     pole.position.y = 0.32;
     var finial = new THREE.Mesh(sharedGeo.flagFinial, sharedMat.flagFinial);
     finial.position.y = 0.665;
-    var pennant = new THREE.Mesh(sharedGeo.flagPennant, mats.flag);
+    var pgeo = makeFlagPennantGeo();
+    var pennant = new THREE.Mesh(pgeo, mats.flag);
     pennant.position.set(0.008, 0.535, 0);
     pennant.rotation.y = Math.PI / 4;        // 旗面朝向镜头方向
     g.add(pole); g.add(finial); g.add(pennant);
     g.traverse(function (o) { if (o.isMesh) { o.castShadow = true; o.receiveShadow = true; } });
+    g.userData.flagInfo = { geo: pgeo, basePos: new Float32Array(pgeo.attributes.position.array) };
     return g;
   }
 
@@ -1698,7 +2031,7 @@ window.Scene3D = (function () {
   function rebuildOwnerMarker(i, cdef) {
     var tm = tileMeshes[i];
     if (!tm) return;
-    if (tm.ownerRoot) { tm.inner.remove(tm.ownerRoot); tm.ownerRoot = null; }
+    if (tm.ownerRoot) { unregisterRoot(tm.ownerRoot); tm.inner.remove(tm.ownerRoot); tm.ownerRoot = null; }
     tm.ownerId = cdef ? cdef.id : null;
     if (!cdef) return;
     var def = tm.def;
@@ -1725,6 +2058,7 @@ window.Scene3D = (function () {
     var flag = makeOwnerFlag(cdef);
     flag.position.set(-ux * 0.62 + px * 0.62, TILE_H, -uz * 0.62 + pz * 0.62);
     g.add(flag);
+    registerTarget(flag, { kind: 'flag', clickHeight: 0.52, flagInfo: flag.userData.flagInfo });
 
     tm.ownerRoot = g;
     tm.inner.add(g);
@@ -2000,7 +2334,10 @@ window.Scene3D = (function () {
   function buildTokens(players) {
     // 清理旧棋子
     for (var i = 0; i < tokens.length; i++) {
-      if (tokens[i] && tokens[i].group && tokens[i].group.parent) scene.remove(tokens[i].group);
+      if (tokens[i] && tokens[i].group) {
+        unregisterRoot(tokens[i].group);
+        if (tokens[i].group.parent) scene.remove(tokens[i].group);
+      }
     }
     tokens = [];
     for (var p = 0; p < players.length; p++) {
@@ -2008,10 +2345,15 @@ window.Scene3D = (function () {
       var grp = makeToken(cdef);
       grp.visible = !players[p].bankrupt;
       scene.add(grp);
-      tokens.push({
+      var tok = {
         group: grp, moving: false, hidden: !!players[p].bankrupt, tile: null,
         idleNext: performance.now() + IDLE_MIN_MS + Math.random() * IDLE_RAND_MS,
         idleStart: 0, idleDur: 0, idleType: null, idleDir: p % 2 ? 1 : -1, idleLast: null
+      };
+      tokens.push(tok);
+      registerTarget(grp, {
+        kind: 'token', node: grp.userData.mascot ? grp.userData.mascot.model : grp,
+        token: tok, clickHeight: 0.46
       });
     }
     // 高亮环
@@ -2038,7 +2380,11 @@ window.Scene3D = (function () {
     if (tokens[idx]) {
       tokens[idx].hidden = !visible;
       tokens[idx].group.visible = visible;
-      if (!visible) { tokens[idx].tile = null; cancelIdle(tokens[idx], true); }
+      if (!visible) {
+        tokens[idx].tile = null;
+        cancelIdle(tokens[idx], true);
+        cancelInteractionRoot(tokens[idx].group);
+      }
       recomputeRest();
     }
   }
@@ -2173,6 +2519,7 @@ window.Scene3D = (function () {
       var tok = tokens[m.idx];
       if (!tok || tok.hidden) return;
       tok.tile = m.tile;
+      cancelInteractionRoot(tok.group);
       cancelIdle(tok, false);
       resetIdlePose(tok, false);
       if (skipIdx === m.idx) return;
@@ -2202,6 +2549,7 @@ window.Scene3D = (function () {
   async function animateTokenPath(playerIdx, path) {
     var tok = tokens[playerIdx];
     if (!tok) return;
+    cancelInteractionRoot(tok.group);
     cancelIdle(tok, false);
     resetIdlePose(tok, false);
     tok.moving = true;
@@ -2432,6 +2780,7 @@ window.Scene3D = (function () {
       if (pCount() === 1) {
         dragId = ev.pointerId; dragging = false;
         lastX = downX = ev.clientX; lastY = downY = ev.clientY;
+        canvas.classList.remove('can-poke');
       } else {
         // 多指进入捏合缩放：取消单指拖动，避免与缩放冲突
         dragId = null; dragging = false; canvas.classList.remove('dragging');
@@ -2465,6 +2814,9 @@ window.Scene3D = (function () {
     });
     function release(ev) {
       if (!pointers[ev.pointerId]) return;
+      // 轻点（非拖动、非双指捏合）时拾取场景里的可互动对象
+      var wasTap = ev.type === 'pointerup' && ev.pointerId === dragId && !dragging && pCount() === 1 &&
+        Math.abs(ev.clientX - downX) + Math.abs(ev.clientY - downY) <= 7;
       delete pointers[ev.pointerId];
       try {
         if (canvas.hasPointerCapture && canvas.hasPointerCapture(ev.pointerId)) canvas.releasePointerCapture(ev.pointerId);
@@ -2479,12 +2831,18 @@ window.Scene3D = (function () {
         dragging = false;
       }
       pinchLast = pCount() >= 2 ? pDist() : 0;
+      if (wasTap) {
+        hoverDirty = true;
+        var hit = pickInteractAtClient(ev.clientX, ev.clientY);
+        if (hit) pokeTarget(hit.target, hit.point);
+      }
     }
     canvas.addEventListener('pointerup', release);
     canvas.addEventListener('pointercancel', release);
     canvas.addEventListener('pointerleave', function () {
       if (dragging) return;
       pointer.set(999, 999);
+      canvas.classList.remove('can-poke');
       hoverDirty = true;
     });
     // 鼠标滚轮缩放视角
@@ -2499,6 +2857,10 @@ window.Scene3D = (function () {
   function loop(now) {
     requestAnimationFrame(loop);
     if (!renderer) return;
+    var rawDt = loopLastNow ? (now - loopLastNow) / 1000 : 0.016;
+    if (!(rawDt > 0)) rawDt = 0.016;
+    var dt = Math.min(0.4, Math.max(0.001, rawDt));
+    loopLastNow = now;
 
     for (var k = tweens.length - 1; k >= 0; k--) {
       var tw = tweens[k];
@@ -2586,15 +2948,28 @@ window.Scene3D = (function () {
       stepIdle(tokens[ii], now);
     }
 
-    if (hoverDirty && hoverCb) {
+    // 点击互动：树木 / 灌木 / 建筑 / 角色 / 旗帜 / 云朵 的阻尼弹簧与布料波动
+    // 使用真实帧间隔（上限 2s，内部再分子步长），低帧率设备上回弹也不会变成慢动作
+    stepInteractions(Math.min(2.0, rawDt));
+
+    if (hoverDirty) {
       hoverDirty = false;
-      raycaster.setFromCamera(pointer, camera);
-      var hits = raycaster.intersectObjects(pickables, false);
-      var idx = -1;
-      if (hits.length && hits[0].object.userData.tileIndex != null) idx = hits[0].object.userData.tileIndex;
-      if (idx !== lastHoverIdx || idx >= 0) {
-        lastHoverIdx = idx;
-        hoverCb(idx >= 0 ? idx : null, hoverClient.x, hoverClient.y);
+      var ih = pickInteractAt(pointer.x, pointer.y);
+      canvas.classList.toggle('can-poke', !!ih && !canvas.classList.contains('dragging'));
+      if (hoverCb) {
+        if (ih) {
+          // 指着可互动对象时优先提示"可点击"，不弹出其后方格子的地价卡
+          if (lastHoverIdx !== -1) { lastHoverIdx = -1; hoverCb(null, hoverClient.x, hoverClient.y); }
+        } else {
+          raycaster.setFromCamera(pointer, camera);
+          var hits = raycaster.intersectObjects(pickables, false);
+          var idx = -1;
+          if (hits.length && hits[0].object.userData.tileIndex != null) idx = hits[0].object.userData.tileIndex;
+          if (idx !== lastHoverIdx || idx >= 0) {
+            lastHoverIdx = idx;
+            hoverCb(idx >= 0 ? idx : null, hoverClient.x, hoverClient.y);
+          }
+        }
       }
     }
 
@@ -3126,6 +3501,44 @@ window.Scene3D = (function () {
       return cloudItems.map(function (c) {
         return { x: +c.group.position.x.toFixed(3), y: +c.group.position.y.toFixed(3), z: +c.group.position.z.toFixed(3), scale: +c.group.scale.x.toFixed(3) };
       });
+    },
+    getInteractDebug: function () {
+      var v = new THREE.Vector3();
+      var rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
+      return interactTargets.map(function (t) {
+        t.root.getWorldPosition(v);
+        v.y += t.clickHeight;
+        v.project(camera);
+        var fdisp = 0;
+        if (t.flagInfo) {
+          var fa = t.flagInfo.geo.attributes.position.array, fb = t.flagInfo.basePos;
+          for (var fi = 0; fi < fa.length; fi += 3) {
+            var d = Math.abs(fa[fi + 2] - fb[fi + 2]);
+            if (d > fdisp) fdisp = d;
+          }
+        }
+        return {
+          id: t.id, kind: t.kind, active: t.active, comp: +t.comp.toFixed(4),
+          swayX: +t.swayX.toFixed(4), swayZ: +t.swayZ.toFixed(4), bounce: +t.bounce.toFixed(4),
+          waveT: +t.waveT.toFixed(3), flagDisp: +fdisp.toFixed(4), peakComp: +t.peakComp.toFixed(4), peakSway: +t.peakSway.toFixed(4),
+          peakBounce: +t.peakBounce.toFixed(4), peakFlagDisp: +t.peakFlagDisp.toFixed(4), scaleX: +t.node.scale.x.toFixed(4), scaleY: +t.node.scale.y.toFixed(4),
+          sx: Math.round(rect.left + (v.x * 0.5 + 0.5) * rect.width),
+          sy: Math.round(rect.top + (-v.y * 0.5 + 0.5) * rect.height)
+        };
+      });
+    },
+    _forceInteractPoke: function (id) {
+      var t = null;
+      for (var i = 0; i < interactTargets.length; i++) if (interactTargets[i].id === id) t = interactTargets[i];
+      if (!t) return false;
+      var p = new THREE.Vector3();
+      t.root.getWorldPosition(p);
+      p.y += t.clickHeight;
+      return pokeTarget(t, p);
+    },
+    _pickAtClient: function (cx, cy) {
+      var h = pickInteractAtClient(cx, cy);
+      return h ? { id: h.target.id, kind: h.target.kind } : null;
     },
     _forceIdle: function (idx, type) {
       var t = tokens[idx];
