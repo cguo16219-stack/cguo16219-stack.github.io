@@ -15,19 +15,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Sync v20 source bundle (temporary)
-        run: |
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://envs.sh/rSbffoCe.bin" -o /tmp/v20_bundle.zip
-          python3 - <<'PY'
-          import zipfile
-          z = zipfile.ZipFile('/tmp/v20_bundle.zip')
-          names = z.namelist()
-          print('bundle files:', names)
-          z.extractall('.')
-          PY
-          rm -f /tmp/v20_bundle.zip
-          ls -la css js
-
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
