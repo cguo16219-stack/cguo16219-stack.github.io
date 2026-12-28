@@ -61,6 +61,8 @@ window.Scene3D = (function () {
   var sharedGeo = null;
   var sharedMat = null;
   var grainCanvas = null;
+  var cloudLayer = null;
+  var cloudItems = [];
 
   var FONT = '"Microsoft YaHei", "PingFang SC", "Noto Sans SC", "Heiti SC", sans-serif';
 
@@ -623,6 +625,57 @@ window.Scene3D = (function () {
 
     buildPlaza();
     buildEcology();
+    buildClouds();
+  }
+
+  /* ============================================================
+     圆岛周围的卡通 3D 云朵：缓慢环绕 + 上下轻浮，不遮挡棋盘
+     ============================================================ */
+  function buildClouds() {
+    cloudItems = [];
+    cloudLayer = new THREE.Group();
+    cloudLayer.name = 'cloudLayer';
+    var geo = new THREE.SphereGeometry(1, 16, 12);
+    var matMain = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.96, metalness: 0, emissive: 0xc9d8e2, emissiveIntensity: 0.34 });
+    var matShade = new THREE.MeshStandardMaterial({ color: 0xf0f5f7, roughness: 0.98, metalness: 0, emissive: 0xb5c6d1, emissiveIntensity: 0.30 });
+    // 每朵云由几团大小不一的软球拼成，带一点底部的浅灰蓝层次
+    var puffs = [
+      { x: 0.00, y: 0.16, z: 0.00, sx: 1.15, sy: 0.86, sz: 0.92, shade: false },
+      { x: -0.92, y: -0.02, z: 0.06, sx: 0.78, sy: 0.62, sz: 0.72, shade: true },
+      { x: 0.92, y: -0.04, z: -0.04, sx: 0.84, sy: 0.64, sz: 0.74, shade: true },
+      { x: -0.38, y: 0.42, z: -0.05, sx: 0.66, sy: 0.58, sz: 0.62, shade: false },
+      { x: 0.42, y: 0.34, z: 0.05, sx: 0.72, sy: 0.6, sz: 0.66, shade: false },
+      { x: 0.02, y: -0.14, z: 0.08, sx: 1.38, sy: 0.44, sz: 0.78, shade: true }
+    ];
+    var defs = [
+      // 初始角度/半径/高度/大小/环绕速度/浮动相位：贴着小岛外圈均匀环绕，保留在画面内但不压住棋盘
+      { a: 0.15, r: 19.6, y: 4.6, s: 0.94, sp: 0.034, phase: 0.2, spin: 0.035 },
+      { a: 0.95, r: 20.2, y: 5.4, s: 1.04, sp: 0.026, phase: 1.5, spin: -0.03 },
+      { a: 1.80, r: 19.2, y: 4.2, s: 0.88, sp: 0.038, phase: 2.6, spin: 0.028 },
+      { a: 2.55, r: 20.0, y: 4.9, s: 0.98, sp: 0.024, phase: 3.7, spin: -0.04 },
+      { a: 3.35, r: 19.5, y: 4.4, s: 0.90, sp: 0.032, phase: 4.8, spin: 0.03 },
+      { a: 4.05, r: 20.2, y: 5.5, s: 1.06, sp: 0.029, phase: 5.5, spin: -0.026 },
+      { a: 4.85, r: 19.7, y: 4.7, s: 0.94, sp: 0.04, phase: 0.9, spin: 0.036 },
+      { a: 5.60, r: 19.3, y: 4.2, s: 0.86, sp: 0.031, phase: 2.0, spin: -0.032 },
+      { a: 6.18, r: 19.9, y: 5.1, s: 0.96, sp: 0.036, phase: 3.1, spin: 0.03 }
+    ];
+    defs.forEach(function (d) {
+      var g = new THREE.Group();
+      puffs.forEach(function (p) {
+        var m = new THREE.Mesh(geo, p.shade ? matShade : matMain);
+        m.position.set(p.x, p.y, p.z);
+        m.scale.set(p.sx, p.sy, p.sz);
+        m.castShadow = false;
+        m.receiveShadow = false;
+        g.add(m);
+      });
+      g.scale.setScalar(d.s);
+      g.userData.baseScale = d.s;
+      g.position.set(Math.cos(d.a) * d.r, d.y, Math.sin(d.a) * d.r);
+      cloudLayer.add(g);
+      cloudItems.push({ group: g, a0: d.a, r: d.r, y: d.y, speed: d.sp, phase: d.phase, spin0: d.spin });
+    });
+    scene.add(cloudLayer);
   }
 
   function addTree(x, z, s) {
@@ -2489,6 +2542,21 @@ window.Scene3D = (function () {
     if (viewDirty) applyView();
 
     var t = now / 1000;
+    // 云朵：绕圆岛缓慢漂浮 + 上下起伏 + 自身轻转
+    if (cloudItems.length) {
+      for (var ci = 0; ci < cloudItems.length; ci++) {
+        var cl = cloudItems[ci];
+        var ca = cl.a0 + t * cl.speed;
+        cl.group.position.set(
+          Math.cos(ca) * cl.r,
+          cl.y + Math.sin(t * 0.55 + cl.phase) * 0.38,
+          Math.sin(ca) * cl.r
+        );
+        cl.group.rotation.y = cl.spin0 + Math.sin(t * 0.18 + cl.phase) * 0.22;
+        var breathe = 1 + Math.sin(t * 0.32 + cl.phase) * 0.025;
+        cl.group.scale.setScalar(cl.group.userData.baseScale * breathe);
+      }
+    }
     var restY = TILE_TOP - REST_SINK;
     if (activeIdx >= 0 && tokens[activeIdx] && !tokens[activeIdx].hidden) {
       var tk = tokens[activeIdx];
@@ -3052,6 +3120,11 @@ window.Scene3D = (function () {
           idleType: t.idleType || null, idleStart: t.idleStart || 0,
           idleNext: t.idleNext || 0, idleLast: t.idleLast || null
         };
+      });
+    },
+    getCloudDebug: function () {
+      return cloudItems.map(function (c) {
+        return { x: +c.group.position.x.toFixed(3), y: +c.group.position.y.toFixed(3), z: +c.group.position.z.toFixed(3), scale: +c.group.scale.x.toFixed(3) };
       });
     },
     _forceIdle: function (idx, type) {

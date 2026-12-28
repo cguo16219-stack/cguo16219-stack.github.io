@@ -174,6 +174,10 @@
         <div class="field-label">小人颜色 <span class="color-name" id="room-color-name">番茄红</span>
           <div class="color-row" id="room-color-row"></div>
         </div>
+        <label class="room-toggle-row" id="room-punish-field">
+          <span class="rt-text"><b>现场惩罚（真心话大冒险）</b><small>开启：放弃购买 / 入狱 / 抽卡等触发惩罚；关闭：全部直接跳过，不弹惩罚题</small></span>
+          <input type="checkbox" id="room-punish">
+        </label>
         <div class="room-error hidden" id="room-error" role="alert"></div>
         <div class="room-setup-actions">
           <button class="btn btn-primary btn-lg" id="btn-room-submit">创建房间</button>
@@ -241,13 +245,22 @@
       <div class="mp-acting hidden" id="mp-acting" role="status" aria-live="polite"><i></i><span id="mp-acting-text">玩家 正在操作…</span></div>
     </div>
     <div class="top-right">
-      <button class="icon-btn" id="btn-music" aria-label="背景音乐开关"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"></path><circle cx="7" cy="18" r="2.4"></circle><circle cx="17" cy="16" r="2.4"></circle></svg><span class="slash"></span></button>
-      <button class="icon-btn" id="btn-sound" aria-label="音效开关"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 6a8.5 8.5 0 0 1 0 12"></path></svg><span class="slash"></span></button>
+      <button class="icon-btn" id="btn-music" title="背景音乐开关" aria-label="背景音乐开关">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"></path><circle cx="7" cy="18" r="2.4"></circle><circle cx="17" cy="16" r="2.4"></circle></svg>
+        <span class="slash"></span>
+      </button>
+      <button class="icon-btn" id="btn-sound" title="音效开关" aria-label="音效开关">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 6a8.5 8.5 0 0 1 0 12"></path></svg>
+        <span class="slash"></span>
+      </button>
       <button class="btn btn-ghost btn-sm" id="btn-rules">规则</button>
       <button class="btn btn-ghost btn-sm" id="btn-settings">设置</button>
     </div>
   </header>
+
   <aside id="players-panel"></aside>
+
+  <!-- 右上角实时播报 -->
   <aside id="log-dock" class="log-dock hidden" aria-live="polite">
     <div class="log-dock-head">
       <span class="log-dock-title"><i></i>实时播报</span>
@@ -264,6 +277,7 @@
       <div id="log-history-list" class="log-history-list"></div>
     </div>
   </div>
+
   <footer id="bottombar">
     <div class="bottom-inner">
       <div id="dice-tray">
