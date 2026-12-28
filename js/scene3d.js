@@ -38,7 +38,8 @@ window.Scene3D = (function () {
   /* ---- 视距缩放：默认略拉近，滚轮 / 双指 / 界面按钮可自由缩放 ---- */
   var ZOOM_DEFAULT = 1.12, ZOOM_MIN = 0.82, ZOOM_MAX = 2.6;
   var viewZoom = ZOOM_DEFAULT, targetZoom = ZOOM_DEFAULT;
-  var fitDist = 0, fitShift = 0, fitW = 0, fitH = 0;
+  var fitDist = 0, fitShift = 0, fitShiftX = 0, fitShiftY = 0, fitW = 0, fitH = 0;
+  var fitSafe = { left: 0, top: 0, right: 0, bottom: 0 }; // v21：全屏地图时避开左侧玩家面板与底部操作栏的“安全取景框”
 
   /* ---- 地图拖动平移（上下左右有限位，不改变朝向、不旋转） ---- */
   var PAN_LIMIT_R = 22.0, PAN_LIMIT_F = 21.0;     // 左右 / 前后最大平移量（世界单位）：放大后仍可拖到起点等边缘位置
@@ -3496,6 +3497,28 @@ window.Scene3D = (function () {
     convert(targetPan); convert(viewPan);
   }
 
+  // v21：地图画布铺满全页后，根据 HUD 实际占位计算棋盘安全取景框（左侧玩家面板、底部操作栏）
+  function computeFitSafe() {
+    var left = 0, top = 0, right = fitW, bottom = fitH;
+    if (document.body && document.body.classList.contains('mode-game')) {
+      var panel = document.getElementById('players-panel');
+      if (panel) {
+        var pr = panel.getBoundingClientRect();
+        if (pr.width > 2 && pr.height > 2) left = Math.min(Math.max(pr.right + 10, 0), fitW * 0.42);
+      }
+      var bar = document.getElementById('bottombar');
+      if (bar) {
+        var br = bar.getBoundingClientRect();
+        if (br.height > 2) bottom = Math.max(fitH * 0.55, fitH - br.height + 8);
+      }
+      right = fitW - 14;
+      top = 4;
+    }
+    if (right - left < 120) { left = 0; right = fitW; }
+    if (bottom - top < 120) { top = 0; bottom = fitH; }
+    fitSafe.left = left; fitSafe.right = right; fitSafe.top = top; fitSafe.bottom = bottom;
+  }
+
   function applyView() {
     if (!camera || !fitDist) return;
     computeViewDir(viewAz, viewElev);
@@ -3511,18 +3534,25 @@ window.Scene3D = (function () {
     camera.near = Math.max(0.5, d - 60);
     camera.far = d + 160;
     camera.aspect = fitW / fitH;
-    camera.setViewOffset(fitW, fitH, 0, fitShift * viewZoom * fitH / 2, fitW, fitH);
+    camera.setViewOffset(fitW, fitH, -fitShiftX * fitW / 2, fitShiftY * fitH / 2, fitW, fitH);
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
   }
 
-  // 根据当前 viewAz / viewElev 重新计算“整座岛刚好完整入画”的视距与垂直居中偏移（旋转视角时也要保持棋盘不裁切）
+  // 根据当前 viewAz / viewElev 重新计算视距与 2D 居中偏移：让整座岛完整落在安全取景框内（旋转视角/窗口缩放都不裁切）
   function recalcFit() {
     if (!renderer || !camera || !fitW || !fitH) return;
     computeViewDir(viewAz, viewElev);
     camera.clearViewOffset();
     camera.aspect = fitW / fitH;
     camera.updateProjectionMatrix();
+
+    var safeW = Math.max(0.12, (fitSafe.right - fitSafe.left) / fitW);
+    var safeH = Math.max(0.12, (fitSafe.bottom - fitSafe.top) / fitH);
+    var targetX = ((fitSafe.left + fitSafe.right) / 2 / fitW) * 2 - 1;
+    var targetY = 1 - ((fitSafe.top + fitSafe.bottom) / 2 / fitH) * 2;
+    var limitX = Math.min(0.997, safeW * 0.985);
+    var limitY = Math.min(0.988, safeH * 0.978);
 
     var self = camera;
     function fits(d) {
@@ -3531,35 +3561,45 @@ window.Scene3D = (function () {
       self.updateMatrixWorld(true);
       for (var k = 0; k < FIT_CORNERS.length; k++) {
         FIT_V.copy(FIT_CORNERS[k]).project(self);
-        if (Math.abs(FIT_V.x) > 0.997 || Math.abs(FIT_V.y) > 0.988) return false;
+        if (Math.abs(FIT_V.x) > limitX || Math.abs(FIT_V.y) > limitY) return false;
       }
       return true;
     }
-    var lo = 10, hi = 180;
-    for (var it = 0; it < 28; it++) {
+    var lo = 10, hi = 240;
+    for (var it = 0; it < 30; it++) {
       var mid = (lo + hi) / 2;
       if (fits(mid)) hi = mid; else lo = mid;
     }
-    fitDist = hi;
-    camera.position.copy(CAM_TARGET).addScaledVector(FIT_DIR, fitDist);
+    // applyView 中实际相机距离为 fitDist / viewZoom，这里按默认缩放 ZOOM_DEFAULT 计算基准视距，
+    // 保证默认视角（1.12×）下整座岛刚好完整落在安全取景框内
+    fitDist = hi * ZOOM_DEFAULT;
+    camera.position.copy(CAM_TARGET).addScaledVector(FIT_DIR, hi);
     camera.lookAt(CAM_TARGET);
-    camera.near = Math.max(1, fitDist - 60);
-    camera.far = fitDist + 160;
+    camera.near = Math.max(1, hi - 60);
+    camera.far = hi + 160;
     camera.updateProjectionMatrix();
     camera.updateMatrixWorld(true);
 
-    // 垂直居中：以棋盘包围盒四角 + 岛屿底座轮廓的投影上下界求偏移，再做 2D 视口平移（不改变俯角）
-    var minY = 1e9, maxY = -1e9;
+    // 以棋盘包围盒四角 + 岛屿底座轮廓的投影包围盒居中到安全取景框（不改变俯角）
+    var minX = 1e9, maxX = -1e9, minY = 1e9, maxY = -1e9;
     var nAll = FIT_CORNERS.length + CENTER_PTS.length;
     for (var m = 0; m < nAll; m++) {
       FIT_V.copy(m < FIT_CORNERS.length ? FIT_CORNERS[m] : CENTER_PTS[m - FIT_CORNERS.length]).project(camera);
+      if (FIT_V.x < minX) minX = FIT_V.x;
+      if (FIT_V.x > maxX) maxX = FIT_V.x;
       if (FIT_V.y < minY) minY = FIT_V.y;
       if (FIT_V.y > maxY) maxY = FIT_V.y;
     }
-    var shift = -(minY + maxY) / 2;                 // NDC 里需要上移的量
-    if (minY + shift < -0.985) shift = -0.985 - minY;
-    if (maxY + shift > 0.985) shift = 0.985 - maxY;
-    fitShift = shift;
+    var needX = targetX - (minX + maxX) / 2;
+    var needY = targetY - (minY + maxY) / 2;
+    // 保证所有采样点不越出安全框
+    if (minX + needX < targetX - safeW) needX = targetX - safeW - minX;
+    if (maxX + needX > targetX + safeW) needX = targetX + safeW - maxX;
+    if (minY + needY < targetY - safeH) needY = targetY - safeH - minY;
+    if (maxY + needY > targetY + safeH) needY = targetY + safeH - maxY;
+    fitShiftX = needX;
+    fitShiftY = needY;
+    fitShift = needY;
   }
 
   function fitCamera() {
@@ -3574,7 +3614,7 @@ window.Scene3D = (function () {
       FIT_V = new THREE.Vector3();
       VIEW_TARGET = new THREE.Vector3();
       updatePanAxes(viewAz);
-      // 岛屿底座上下两圈轮廓采样点：用于把整座岛在画面里垂直居中
+      // 岛屿底座上下两圈轮廓采样点：用于把整座岛在画面里居中
       CENTER_PTS = [];
       for (var q = 0; q < 16; q++) {
         var ang = q * Math.PI / 8;
@@ -3583,6 +3623,7 @@ window.Scene3D = (function () {
         CENTER_PTS.push(new THREE.Vector3(ca * ISLAND_R_BOT, -1.40, sa * ISLAND_R_BOT));
       }
     }
+    computeFitSafe();
     recalcFit();
     viewZoom = targetZoom;
     applyView();
@@ -4492,7 +4533,19 @@ window.Scene3D = (function () {
         elevMinDeg: +(CAM_ELEV_MIN * 180 / Math.PI).toFixed(1), elevMaxDeg: +(CAM_ELEV_MAX * 180 / Math.PI).toFixed(1),
         faceY: +CAM_FACE_Y.toFixed(5),
         rotating: !!(canvas && canvas.classList.contains('rotating')),
-        zoom: +viewZoom.toFixed(3), pan: { r: +viewPan.r.toFixed(3), f: +viewPan.f.toFixed(3) }
+        zoom: +viewZoom.toFixed(3), pan: { r: +viewPan.r.toFixed(3), f: +viewPan.f.toFixed(3) },
+        fitSafe: { left: +(fitSafe.left || 0).toFixed(1), top: +(fitSafe.top || 0).toFixed(1), right: +(fitSafe.right || 0).toFixed(1), bottom: +(fitSafe.bottom || 0).toFixed(1) },
+        boardPx: (function () {
+          if (!camera || !FIT_CORNERS || !fitW || !fitH) return null;
+          var mx = 1e9, mX = -1e9, my = 1e9, mY = -1e9;
+          for (var bi = 0; bi < FIT_CORNERS.length; bi++) {
+            FIT_V.copy(FIT_CORNERS[bi]).project(camera);
+            var px = (FIT_V.x * 0.5 + 0.5) * fitW, py = (1 - (FIT_V.y * 0.5 + 0.5)) * fitH;
+            if (px < mx) mx = px; if (px > mX) mX = px;
+            if (py < my) my = py; if (py > mY) mY = py;
+          }
+          return { left: +mx.toFixed(1), top: +my.toFixed(1), right: +mX.toFixed(1), bottom: +mY.toFixed(1) };
+        })()
       };
     },
     animateAmbulance: animateAmbulance,

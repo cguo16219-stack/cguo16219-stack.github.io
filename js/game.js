@@ -15,6 +15,14 @@
 
   var SAVE_KEY = 'monopoly3d_save_v1';
   var SETTINGS_KEY = 'monopoly3d_settings_v1';
+  var VISUAL_KEY = 'monopoly3d_visual_v1';
+  // v22：画面调节（只作用于 3D 地图画面，不改动 HUD；范围收窄，保持整体奶油清新风格）
+  var VISUAL_RANGE = {
+    sat: { min: 75, max: 125, label: '饱和度' },
+    bright: { min: 85, max: 115, label: '亮度' },
+    contrast: { min: 85, max: 115, label: '对比度' }
+  };
+  var visualSettings = { sat: 100, bright: 100, contrast: 100 };
   var JAIL_IDX = 11, HOSPITAL_IDX = 20;
   for (var _i = 0; _i < C.BOARD.length; _i++) {
     if (C.BOARD[_i].type === 'jail') JAIL_IDX = _i;
@@ -341,6 +349,28 @@
       if (s.buildAllow !== undefined) delete s.buildAllow;
       return s;
     } catch (e) { return null; }
+  }
+  function loadVisualSettings() {
+    try {
+      var raw = localStorage.getItem(VISUAL_KEY);
+      if (!raw) return;
+      var s = JSON.parse(raw);
+      if (!s || typeof s !== 'object') return;
+      ['sat', 'bright', 'contrast'].forEach(function (k) {
+        var rg = VISUAL_RANGE[k];
+        if (typeof s[k] === 'number' && isFinite(s[k])) visualSettings[k] = clampInt(Math.round(s[k]), rg.min, rg.max, 100);
+      });
+    } catch (e) { /* ignore */ }
+  }
+  function saveVisualSettings() {
+    try { localStorage.setItem(VISUAL_KEY, JSON.stringify(visualSettings)); } catch (e) { /* ignore */ }
+  }
+  function applyVisualSettings() {
+    var cv = $('scene-canvas');
+    if (!cv) return;
+    var s = visualSettings.sat, b = visualSettings.bright, c = visualSettings.contrast;
+    cv.style.filter = (s === 100 && b === 100 && c === 100) ? ''
+      : 'saturate(' + s + '%) brightness(' + b + '%) contrast(' + c + '%)';
   }
   function loadDraftSettings() {
     try {
@@ -1028,7 +1058,7 @@
     var dis = inGame ? ' disabled' : '';
     var mv = Math.round((AUDIO.settings.musicVol || 0) * 100);
     var sv = Math.round((AUDIO.settings.sfxVol || 0) * 100);
-    var html = '<div class="m-head"><div><h3 class="m-title">设置与音效</h3><p class="m-sub">' + (inGame ? '对局中的规则参数已锁定；音频设置随时生效' : '规则参数在新开一局时生效；音频设置随时生效') + '</p></div><button class="m-close" data-act="close" aria-label="关闭">×</button></div><div class="m-body">' +
+    var html = '<div class="m-head"><div><h3 class="m-title">设置与音效</h3><p class="m-sub">' + (inGame ? '对局中的规则参数已锁定；音频与画面设置随时生效' : '规则参数在新开一局时生效；音频与画面设置随时生效') + '</p></div><button class="m-close" data-act="close" aria-label="关闭">×</button></div><div class="m-body">' +
       '<div class="setting-group"><div class="setting-title">本局规则</div>' +
         '<div class="set-row' + (inGame ? ' disabled' : '') + '"><span class="lbl">初始资金<small>每位玩家开局现金（5000 ~ 50000）</small></span><input class="num-input" id="set-cash" type="number" min="5000" max="50000" step="1000" value="' + (cur.startCash || C.startCash) + '"' + dis + '></div>' +
         '<div class="set-row' + (inGame ? ' disabled' : '') + '"><span class="lbl">限时模式<small>时间到按总资产结算，最后一名中惩罚 + 小惩罚</small></span><input id="set-timed" type="checkbox"' + (cur.timed ? ' checked' : '') + dis + '></div>' +
@@ -1041,6 +1071,12 @@
         '<div class="set-row"><span class="lbl">音乐音量<small id="set-music-vol-txt">' + mv + '%</small></span><input id="set-music-vol" type="range" min="0" max="100" value="' + mv + '"></div>' +
         '<div class="set-row"><span class="lbl">操作音效</span><input id="set-sfx-on" type="checkbox"' + (AUDIO.settings.sfxOn ? ' checked' : '') + '></div>' +
         '<div class="set-row"><span class="lbl">音效音量<small id="set-sfx-vol-txt">' + sv + '%</small></span><input id="set-sfx-vol" type="range" min="0" max="100" value="' + sv + '"></div>' +
+      '</div>' +
+      '<div class="setting-group"><div class="setting-title">画面</div>' +
+        '<div class="set-row"><span class="lbl">饱和度<small><b id="set-visual-sat-txt">' + visualSettings.sat + '%</b>（75% ~ 125%）</small></span><input id="set-visual-sat" type="range" min="' + VISUAL_RANGE.sat.min + '" max="' + VISUAL_RANGE.sat.max + '" step="1" value="' + visualSettings.sat + '"></div>' +
+        '<div class="set-row"><span class="lbl">亮度<small><b id="set-visual-bright-txt">' + visualSettings.bright + '%</b>（85% ~ 115%）</small></span><input id="set-visual-bright" type="range" min="' + VISUAL_RANGE.bright.min + '" max="' + VISUAL_RANGE.bright.max + '" step="1" value="' + visualSettings.bright + '"></div>' +
+        '<div class="set-row"><span class="lbl">对比度<small><b id="set-visual-contrast-txt">' + visualSettings.contrast + '%</b>（85% ~ 115%）</small></span><input id="set-visual-contrast" type="range" min="' + VISUAL_RANGE.contrast.min + '" max="' + VISUAL_RANGE.contrast.max + '" step="1" value="' + visualSettings.contrast + '"></div>' +
+        '<div class="set-row"><span class="lbl">恢复默认画面<small>仅调节 3D 地图画面，不影响界面按钮与文字</small></span><button type="button" class="btn btn-ghost btn-sm" id="set-visual-reset">恢复默认</button></div>' +
       '</div>';
     if (inGame) {
       html += '<div class="setting-group"><div class="setting-title">本局操作</div><div class="danger-zone">' +
@@ -1071,6 +1107,32 @@
       AUDIO.setSfxVol(Number(this.value) / 100);
       var t = card.querySelector('#set-sfx-vol-txt'); if (t) t.textContent = this.value + '%';
       if (window.AUDIO) AUDIO.sfx('click');
+    });
+    function refreshVisualInputs() {
+      ['sat', 'bright', 'contrast'].forEach(function (k) {
+        var sl = card.querySelector('#set-visual-' + k);
+        var tx = card.querySelector('#set-visual-' + k + '-txt');
+        if (sl) sl.value = visualSettings[k];
+        if (tx) tx.textContent = visualSettings[k] + '%';
+      });
+    }
+    ['sat', 'bright', 'contrast'].forEach(function (k) {
+      bind('set-visual-' + k, 'input', function () {
+        var rg = VISUAL_RANGE[k];
+        var v = clampInt(this.value, rg.min, rg.max, 100);
+        visualSettings[k] = v;
+        var tx = card.querySelector('#set-visual-' + k + '-txt'); if (tx) tx.textContent = v + '%';
+        applyVisualSettings();
+        saveVisualSettings();
+      });
+    });
+    var vReset = card.querySelector('#set-visual-reset');
+    if (vReset) vReset.addEventListener('click', function () {
+      visualSettings = { sat: 100, bright: 100, contrast: 100 };
+      refreshVisualInputs();
+      applyVisualSettings();
+      saveVisualSettings();
+      toast('画面已恢复默认', 'good');
     });
     if (inGame) {
       var ol = card.querySelector('[data-act="online-leave"]');
@@ -4360,6 +4422,8 @@
   }
 
   function initApp() {
+    loadVisualSettings();
+    applyVisualSettings();
     loadDraftSettings();
     initDice();
     installOnlineHandlers();
