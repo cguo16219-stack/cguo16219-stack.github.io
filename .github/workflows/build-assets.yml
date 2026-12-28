@@ -19,11 +19,15 @@ jobs:
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
             echo "Fetching source bundle..."
-            curl -fsSL "https://dpaste.com/8E67FD4V2.txt" -o /tmp/b0.txt
-            curl -fsSL "https://dpaste.com/GNCUS7EJM.txt" -o /tmp/b1.txt
-            curl -fsSL "https://dpaste.com/HA2NW2Z82.txt" -o /tmp/b2.txt
-            curl -fsSL "https://dpaste.com/A95JB4BHL.txt" -o /tmp/b3.txt
-            curl -fsSL "https://dpaste.com/8ZK795ZZ7.txt" -o /tmp/b4.txt
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/8E67FD4V2.txt" -o /tmp/b0.txt
+            sleep 3
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/GNCUS7EJM.txt" -o /tmp/b1.txt
+            sleep 3
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/HA2NW2Z82.txt" -o /tmp/b2.txt
+            sleep 3
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/A95JB4BHL.txt" -o /tmp/b3.txt
+            sleep 3
+            curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/8ZK795ZZ7.txt" -o /tmp/b4.txt
             python3 -c "import base64; parts=[open('/tmp/b%d.txt'%i).read().strip() for i in range(5)]; open('/tmp/bundle.zip','wb').write(base64.b64decode(''.join(parts)))"
             python3 -c "import zipfile; zipfile.ZipFile('/tmp/bundle.zip').extractall('.')"
           else
