@@ -25,16 +25,7 @@ jobs:
           curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/ER9YPYPXQ.txt" -o /tmp/v2.txt
           sleep 3
           curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/6G9DMC8GK.txt" -o /tmp/v3.txt
-          python3 - <<'PY'
-import base64, hashlib, zipfile
-parts = [open('/tmp/v%d.txt' % i).read().strip() for i in range(4)]
-data = base64.b64decode(''.join(parts))
-print('bundle sha256', hashlib.sha256(data).hexdigest())
-assert hashlib.sha256(data).hexdigest().lower() == '087c8f746311030f9c7d9561145200fa8e698507dfd063e277e9606ce106030e', 'bundle hash mismatch'
-open('/tmp/v10.zip', 'wb').write(data)
-zipfile.ZipFile('/tmp/v10.zip').extractall('.')
-print('extracted v10 bundle')
-PY
+          python3 -c "import base64, hashlib, zipfile; parts = [open('/tmp/v%d.txt' % i).read().strip() for i in range(4)]; data = base64.b64decode(''.join(parts)); h = hashlib.sha256(data).hexdigest(); print('bundle sha256', h); assert h.lower() == '087c8f746311030f9c7d9561145200fa8e698507dfd063e277e9606ce106030e', 'bundle hash mismatch'; open('/tmp/v10.zip', 'wb').write(data); zipfile.ZipFile('/tmp/v10.zip').extractall('.'); print('extracted v10 bundle')"
           ls -la js css
 
       - name: Restore remaining source bundle (one-time bootstrap)
