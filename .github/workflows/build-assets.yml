@@ -15,18 +15,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Sync v13 source bundle
-        run: |
-          echo "Fetching v13 source bundle..."
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/CJN8MHUCW.txt" -o /tmp/v13_0.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/7AHAZKBF7.txt" -o /tmp/v13_1.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/HYUE6WC8U.txt" -o /tmp/v13_2.txt
-          python3 -c "import base64; parts=[open('/tmp/v13_%d.txt'%i).read().strip() for i in range(3)]; open('/tmp/v13.zip','wb').write(base64.b64decode(''.join(parts)))"
-          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/v13.zip'); print(z.namelist()); z.extractall('.')"
-          ls -la js css
-
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
