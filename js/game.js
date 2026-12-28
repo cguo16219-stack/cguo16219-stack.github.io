@@ -147,6 +147,10 @@
           '<div class="notice-bar" aria-hidden="true"><i></i></div>' +
         '</div>' +
       '</div>';
+    // 所有扣钱相关提示出现时，伴随一声轻声扣钱音效（含联机镜像过来的播报）
+    if (window.AUDIO && AUDIO.sfx && /扣除|罚款|支付|缴纳|被罚|保释金/.test(item.text)) {
+      AUDIO.sfx('deduct');
+    }
     clearTimeout(noticeTimer);
     noticeTimer = setTimeout(function () { dismissNotice(); }, NOTICE_MS);
   }
@@ -1781,11 +1785,16 @@
     SC.layoutTokens(state.players, true);
     renderPlayersPanel();
   }
-  async function moveToTile(idx, target) {
+  async function moveToTile(idx, target, backward) {
     var p = state.players[idx];
     var path = [];
     var cur = p.pos, guard = 0;
-    while (cur !== target && guard < 48) { cur = (cur + 1) % C.BOARD.length; path.push(cur); guard++; }
+    var n = C.BOARD.length;
+    while (cur !== target && guard < 48) {
+      cur = backward ? (cur - 1 + n) % n : (cur + 1) % n;
+      path.push(cur);
+      guard++;
+    }
     if (path.length) {
       if (ONLINE && ONLINE.isHost && ONLINE.isHost()) ONLINE.broadcastPath(idx, path);
       await SC.animateTokenPath(idx, path);
@@ -1926,14 +1935,17 @@
       if (state.over || p.bankrupt) return;
       await handleLanding(idx);
     } else if (eff.type === 'moveTo') {
-      var passedStart = await moveToTile(idx, eff.target);
+      var backToStart = eff.target === 0 && (eff.backward || !eff.salary);
+      var passedStart = await moveToTile(idx, eff.target, !!eff.backward);
       SC.layoutTokens(state.players, true);
-      if (passedStart && eff.salary) {
+      if (passedStart && eff.salary && !eff.backward) {
         p.cash += C.passGoSalary;
         if (window.AUDIO) AUDIO.sfx('buy');
         renderPlayersPanel();
         flashCash(idx, C.passGoSalary);
         await toast(p.name + ' 回到起点，领取 ' + fmt(C.passGoSalary) + ' 元工资', 'good');
+      } else if (backToStart) {
+        await toast(p.name + ' 逆时针返回起点，不领取起点工资', 'info');
       }
       renderPlayersPanel();
       if (state.over || p.bankrupt) return;
@@ -2175,7 +2187,7 @@
         title: city.name,
         sub: city.groupName + ' · 基础地价 ¥' + fmt(city.price) + ' · 同组共 ' + ((C.GROUP_TILES[city.group] || []).length) + ' 块',
         body: '<div class="city-head"><span class="group-tag" style="background:' + city.groupColor + '">' + city.groupName + '</span>' +
-          '<span class="lv">' + (ownsGroup(idx, city.group) ? '你已集齐本组；停到自己的地块时可建造 / 升级 旅馆 / 科研所 / 餐馆（每块地 3 级）' : '买下后这块地就是你的；停到自己的地块时可建造 / 升级 旅馆 / 科研所 / 餐馆（每次停留限 1 次）') + '</span></div>' +
+          '<span class="lv">' + (ownsGroup(idx, city.group) ? '你已集齐本组；首次到达只能购买地皮，之后再次停到自己的地块时可建造 / 升级 旅馆 / 科研所 / 餐馆（每块地 3 级）' : '首次到达只能购买地皮；买下后其他玩家抵达这里需支付基础过路费，之后你自己再次停在此时可建造 / 升级 旅馆 / 科研所 / 餐馆（每次停留限 1 次）') + '</span></div>' +
           '<div class="price-row"><span class="label">地价</span><span class="val">¥' + fmt(city.price) + '</span>' +
           '<span class="label" style="margin-left:auto">你的现金 <b class="' + (afford ? 'tone-good' : 'tone-bad') + '">¥' + fmt(p.cash) + '</b></span></div>' +
           '<div class="rent-title">过路费与三种升级建筑（Lv.1~3）</div>' + rentTableHtml(city) +
@@ -2202,10 +2214,8 @@
         renderPlayersPanel();
         flashCash(idx, -city.price);
         saveState();
-        await toast(p.name + ' 买下了 ' + city.name + '！', 'good');
+        await toast(p.name + ' 买下了 ' + city.name + '！首次到达仅可购买地皮，其他玩家抵达需付基础过路费；下次你再停在这里可建造 / 升级', 'good');
         if (!state || state.over) return;
-        // 刚买下的地块就是当前停留的自有地块：给出可建造提示（仅这块地、限 1 次）
-        await promptOwnTileBuild(idx, tileIdx);
         return;
       }
       if (res === 'skip') {
@@ -3426,7 +3436,15 @@
     if ($('btn-room-start')) $('btn-room-start').addEventListener('click', startOnlineHostGame);
     if ($('btn-copy-code')) $('btn-copy-code').addEventListener('click', copyRoomCode);
     if ($('btn-log-history')) $('btn-log-history').addEventListener('click', openLogHistory);
-    if ($('btn-log-close')) $('btn-log-close').addEventListener('click', closeLogHistory);
+    if ($('btn-log-close')) $('btn-log-close').addEventListener('click', function (ev) { ev.stopPropagation(); closeLogHistory(); });
+    if ($('log-history')) $('log-history').addEventListener('click', function (ev) {
+      if (ev.target === this) closeLogHistory();
+    });
+    document.addEventListener('keydown', function (ev) {
+      if (ev.key !== 'Escape') return;
+      var hist = $('log-history');
+      if (hist && !hist.classList.contains('hidden')) closeLogHistory();
+    });
     if ($('room-code-input')) $('room-code-input').addEventListener('input', function () {
       var v = this.value.replace(/\D/g, '').slice(0, 6);
       if (this.value !== v) this.value = v;

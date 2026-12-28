@@ -47,6 +47,7 @@ window.AUDIO = (function () {
   bgmEl.addEventListener('ended', notifyBgm);
 
   function applyMusicVol() {
+    // 首页大厅 BGM 稍微更饱满一点，对局 BGM 略收，避免盖过音效
     var factor = currentBgm === 'bgm_menu' ? 0.68 : 0.55;
     bgmEl.volume = clamp(settings.musicVol * factor, 0, 1);
   }
@@ -56,7 +57,7 @@ window.AUDIO = (function () {
     try {
       var p = bgmEl.play();
       if (p && p.then) {
-        p.then(notifyBgm, function () { notifyBgm(); });
+        p.then(notifyBgm, function () { notifyBgm(); /* autoplay blocked, unlock() / 下次手势再试 */ });
       } else {
         notifyBgm();
       }
@@ -79,6 +80,7 @@ window.AUDIO = (function () {
     bgmEl.src = DATA[key];
     try { bgmEl.currentTime = 0; } catch (e) { /* ignore */ }
     applyMusicVol();
+    // 不依赖 unlocked 判断：若所在环境允许自动播放（如桌面端/客户端）立刻响起；被拦截时由首次手势的 unlock() 兜底重试
     if (settings.musicOn) safePlay();
     notifyBgm();
   }
@@ -90,10 +92,46 @@ window.AUDIO = (function () {
     notifyBgm();
   }
 
+  // 柔和的小声扣钱音效：用 WebAudio 实时合成（低沉两声下行 + 极轻的硬币余韵），不依赖额外音频文件
+  var deductCtx = null;
+  function playDeduct() {
+    try {
+      var Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      if (!deductCtx) deductCtx = new Ctx();
+      if (deductCtx.state === 'suspended' && deductCtx.resume) deductCtx.resume();
+      var now = deductCtx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.2, 0, 0.25);
+      if (vol <= 0) return;
+
+      function tone(f0, f1, start, dur, amp, type) {
+        var osc = deductCtx.createOscillator();
+        var g = deductCtx.createGain();
+        osc.type = type || 'sine';
+        osc.frequency.setValueAtTime(f0, now + start);
+        osc.frequency.exponentialRampToValueAtTime(Math.max(30, f1), now + start + dur);
+        g.gain.setValueAtTime(0.0001, now + start);
+        g.gain.linearRampToValueAtTime(amp, now + start + 0.008);
+        g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
+        osc.connect(g);
+        g.connect(deductCtx.destination);
+        osc.start(now + start);
+        osc.stop(now + start + dur + 0.02);
+      }
+      // 柔和的下行双音，像硬币轻轻落进钱包
+      tone(720, 520, 0, 0.14, vol, 'triangle');
+      tone(450, 330, 0.075, 0.2, vol * 0.85, 'sine');
+      // 极轻的一点金属余韵
+      tone(1280, 1100, 0.02, 0.08, vol * 0.16, 'sine');
+    } catch (e) { /* ignore */ }
+  }
+
+  // 每个音效复用一个小对象池（最多 4 个 Audio），避免频繁 new Audio 触发媒体播放器上限
   var sfxPool = {};
   var sfxIdx = {};
   function sfx(name) {
     if (!settings.sfxOn) return;
+    if (name === 'deduct') { playDeduct(); return; }
     if (!DATA[name]) return;
     try {
       var pool = sfxPool[name];
@@ -138,6 +176,7 @@ window.AUDIO = (function () {
     save();
   }
 
+  // 首次用户手势时解锁音频（浏览器 autoplay 策略）
   window.addEventListener('pointerdown', function once() {
     unlock();
     window.removeEventListener('pointerdown', once);
@@ -147,6 +186,7 @@ window.AUDIO = (function () {
     window.removeEventListener('keydown', onceKey);
   }, { passive: true });
 
+  // 后续任意手势 / 切回页面时，如果 BGM 仍停着（被策略拦截、被系统暂停等）再温和地补一次
   window.addEventListener('pointerdown', function () {
     if (settings.musicOn && currentBgm && bgmEl.paused) safePlay();
   }, { passive: true });

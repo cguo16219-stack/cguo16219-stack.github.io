@@ -1962,6 +1962,7 @@ body.mode-game .stage-zoom { display: flex; }
 .log-history {
   position: fixed; inset: 0; z-index: 115;
   display: flex; align-items: center; justify-content: center; padding: 16px;
+  pointer-events: auto;
   background: rgba(10, 36, 44, 0.38); backdrop-filter: blur(3px); -webkit-backdrop-filter: blur(3px);
 }
 .log-history.hidden { display: none; }
