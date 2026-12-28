@@ -1528,6 +1528,13 @@ body.mode-game .stage-zoom { display: flex; }
 .set-row.disabled { opacity: 0.5; }
 .set-row .lbl { display: flex; flex-direction: column; gap: 1px; }
 .set-row .lbl small { font-size: 11px; font-weight: 600; color: var(--ink-3); }
+.set-default, .rt-default {
+  display: inline-block; margin-left: 6px; padding: 1px 7px; border-radius: 999px;
+  font-style: normal; font-size: 10px; font-weight: 700; line-height: 1.5; letter-spacing: 0.02em;
+  color: #8a6a2f; background: #fbf0d2; border: 1px solid rgba(180, 140, 60, 0.28);
+  vertical-align: 1px; white-space: nowrap;
+}
+.set-row .lbl .set-default { margin-left: 0; align-self: flex-start; margin-top: 1px; margin-bottom: 1px; }
 .danger-zone { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 4px; }
 
 /* 规则 */
