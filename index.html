@@ -1,0 +1,303 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>大富翁 3D · 立体小镇</title>
+  <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;500;700;900&family=Noto+Serif+SC:wght@700;900&display=swap">
+  <link rel="stylesheet" href="css/style.css">
+</head>
+<body class="mode-lobby">
+
+<!-- 3D 舞台 -->
+<div id="stage">
+  <canvas id="scene-canvas"></canvas>
+  <div id="webgl-fallback" class="hidden">当前浏览器未能初始化 3D 画面，请使用最新版 Chrome 或 Edge 打开本页面。</div>
+  <div id="stage-zoom" class="stage-zoom" aria-label="视角缩放">
+    <button type="button" id="btn-zoom-in" title="放大视角" aria-label="放大视角"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
+    <button type="button" id="btn-zoom-out" title="缩小视角" aria-label="缩小视角"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path></svg></button>
+    <button type="button" id="btn-zoom-reset" title="恢复默认视角（重置缩放与位置）" aria-label="恢复默认视角（重置缩放与位置）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 11.5a7.5 7.5 0 1 1 2.3 5.4"></path><path d="M4.5 5.5v6h6"></path></svg></button>
+  </div>
+</div>
+
+<!-- 棋盘格悬浮信息 -->
+<div id="tile-tooltip" class="tile-tooltip hidden"></div>
+
+<!-- 大厅 -->
+<div id="lobby">
+  <!-- 首页 -->
+  <section id="screen-home" class="screen active">
+    <div class="home-ambient" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
+    <div class="home-card">
+      <div class="card-frame" aria-hidden="true"></div>
+      <div class="home-crest" aria-hidden="true">
+        <svg viewBox="0 0 160 160" role="presentation">
+          <defs>
+            <linearGradient id="cGold" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#fff0bb"></stop>
+              <stop offset="0.45" stop-color="#ffc53d"></stop>
+              <stop offset="1" stop-color="#c4870d"></stop>
+            </linearGradient>
+            <radialGradient id="cEnamel" cx="0.36" cy="0.26" r="0.88">
+              <stop offset="0" stop-color="#43d2bf"></stop>
+              <stop offset="0.52" stop-color="#199e8e"></stop>
+              <stop offset="1" stop-color="#0a5f57"></stop>
+            </radialGradient>
+            <linearGradient id="dTop" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0" stop-color="#fffdf6"></stop>
+              <stop offset="1" stop-color="#f2e4c8"></stop>
+            </linearGradient>
+            <linearGradient id="dLeft" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#ecdcba"></stop>
+              <stop offset="1" stop-color="#d8c299"></stop>
+            </linearGradient>
+            <linearGradient id="dRight" x1="0" y1="0" x2="0" y2="1">
+              <stop offset="0" stop-color="#e0c9a0"></stop>
+              <stop offset="1" stop-color="#c4a675"></stop>
+            </linearGradient>
+          </defs>
+          <circle cx="80" cy="80" r="75" fill="url(#cGold)" stroke="#8a5d0c" stroke-width="1.6"></circle>
+          <circle cx="80" cy="80" r="67" fill="#0b4f48"></circle>
+          <circle cx="80" cy="80" r="64.5" fill="url(#cEnamel)" stroke="#ffe9a6" stroke-opacity="0.5" stroke-width="1.3"></circle>
+          <circle cx="80" cy="80" r="57" fill="none" stroke="#ffe9a6" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="1.5 5"></circle>
+          <ellipse cx="60" cy="38" rx="38" ry="13" fill="#ffffff" opacity="0.13" transform="rotate(-24 60 38)"></ellipse>
+          <!-- 后面那枚骰子 -->
+          ﻿<!-- dieB -->
+          <g transform="translate(103.0 72.5) rotate(9)">
+          <ellipse cx="2" cy="37.3" rx="21.1" ry="6.2" fill="#053a34" opacity="0.35"/>
+          <polygon points="0,11.26 19.50,0 19.50,22.00 0,33.26" fill="url(#dRight)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
+          <polygon points="-19.50,0 0,11.26 0,33.26 -19.50,22.00" fill="url(#dLeft)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
+          <polygon points="0,-11.26 19.50,0 0,11.26 -19.50,0" fill="url(#dTop)" stroke="#ffffff" stroke-opacity="0.85" stroke-width="0.9"/>
+          <ellipse cx="0.00" cy="5.85" rx="2.21" ry="1.73" fill="#27453f"/>
+          <ellipse cx="0.00" cy="0.00" rx="2.21" ry="1.73" fill="#27453f"/>
+          <ellipse cx="0.00" cy="-5.85" rx="2.21" ry="1.73" fill="#27453f"/>
+          <ellipse cx="-14.43" cy="9.09" rx="1.94" ry="2.25" fill="#27453f"/>
+          <ellipse cx="-5.07" cy="24.17" rx="1.94" ry="2.25" fill="#27453f"/>
+          <ellipse cx="4.88" cy="13.72" rx="1.59" ry="1.85" fill="#27453f"/>
+          <ellipse cx="14.62" cy="8.09" rx="1.59" ry="1.85" fill="#27453f"/>
+          <ellipse cx="4.88" cy="25.16" rx="1.59" ry="1.85" fill="#27453f"/>
+          <ellipse cx="14.62" cy="19.53" rx="1.59" ry="1.85" fill="#27453f"/>
+          </g>
+          <!-- 前面那枚骰子 -->
+          <!-- dieA -->
+          <g transform="translate(61.0 76.0) rotate(-10)">
+          <ellipse cx="2" cy="43.3" rx="24.8" ry="7.3" fill="#053a34" opacity="0.35"/>
+          <polygon points="0,13.28 23.00,0 23.00,26.00 0,39.28" fill="url(#dRight)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
+          <polygon points="-23.00,0 0,13.28 0,39.28 -23.00,26.00" fill="url(#dLeft)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
+          <polygon points="0,-13.28 23.00,0 0,13.28 -23.00,0" fill="url(#dTop)" stroke="#ffffff" stroke-opacity="0.85" stroke-width="0.9"/>
+          <ellipse cx="11.96" cy="0.00" rx="2.58" ry="2.02" fill="#27453f"/>
+          <ellipse cx="0.00" cy="-6.91" rx="2.58" ry="2.02" fill="#27453f"/>
+          <ellipse cx="-11.96" cy="0.00" rx="2.58" ry="2.02" fill="#27453f"/>
+          <ellipse cx="0.00" cy="6.91" rx="2.58" ry="2.02" fill="#27453f"/>
+          <ellipse cx="0.00" cy="0.00" rx="2.58" ry="2.02" fill="#27453f"/>
+          <ellipse cx="-16.79" cy="10.61" rx="2.28" ry="2.65" fill="#27453f"/>
+          <ellipse cx="-11.50" cy="19.64" rx="2.28" ry="2.65" fill="#27453f"/>
+          <ellipse cx="-6.21" cy="28.67" rx="2.28" ry="2.65" fill="#27453f"/>
+          <ellipse cx="6.44" cy="17.36" rx="2.28" ry="2.65" fill="#27453f"/>
+          <ellipse cx="16.56" cy="22.44" rx="2.28" ry="2.65" fill="#27453f"/>
+          </g>
+                    <!-- 金色星芒 -->
+          <path class="crest-star s1" d="M33 33 l2.1 5.7 5.7 2.1 -5.7 2.1 -2.1 5.7 -2.1 -5.7 -5.7 -2.1 5.7 -2.1 z" fill="#ffe9a6" opacity="0.92"></path>
+          <path class="crest-star s2" d="M129 47 l1.5 4.1 4.1 1.5 -4.1 1.5 -1.5 4.1 -1.5 -4.1 -4.1 -1.5 4.1 -1.5 z" fill="#ffe9a6" opacity="0.78"></path>
+          <path class="crest-star s3" d="M26.5 98 l1.3 3.5 3.5 1.3 -3.5 1.3 -1.3 3.5 -1.3 -3.5 -3.5 -1.3 3.5 -1.3 z" fill="#ffe9a6" opacity="0.62"></path>
+          <path class="crest-star s4" d="M134.5 102 l1.9 5 5 1.9 -5 1.9 -1.9 5 -1.9 -5 -5 -1.9 5 -1.9 z" fill="#ffe9a6" opacity="0.86"></path>
+        </svg>
+      </div>
+      <div class="logo-badge">单机热座 · 联机房间 · 6 位房间码</div>
+      <h1 class="game-title">大富翁<span class="title-tag">3D</span></h1>
+      <div class="game-sub"><i class="sub-line"></i><span>立体小镇 · 真心话大冒险版</span><i class="sub-line"></i></div>
+      <p class="game-desc">掷骰子、买城市，建旅馆、科研所和餐馆。<br>输了就要接受真心话或大冒险，别耍赖。</p>
+      <div class="home-actions">
+        <div class="cta-wrap">
+          <span class="cta-halo" aria-hidden="true"></span>
+          <button class="btn btn-primary btn-xl btn-cta" id="btn-new-game">
+            <svg class="cta-flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 3.6v17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path><path d="M8 4.9h11.2l-3.1 4.1 3.1 4.1H8z" fill="currentColor"></path></svg>单机游戏
+          </button>
+        </div>
+        <div class="home-mode-row">
+          <button class="btn btn-online btn-create-room" id="btn-create-room">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>创建房间
+          </button>
+          <button class="btn btn-online btn-join-room" id="btn-join-room">
+            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"></path></svg>加入房间
+          </button>
+        </div>
+        <p class="home-mode-note">创建房间会生成 6 位数字房间码，好友输入房间码即可加入同一局</p>
+        <button class="btn btn-ghost btn-xl hidden" id="btn-continue-game">继续上一局</button>
+      </div>
+      <div class="home-links">
+        <button class="home-chip" id="btn-home-rules">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a2.5 2.5 0 0 1 2.5-2.5H19.5V18H6.5A2.5 2.5 0 0 0 4 20.5z"></path><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H19.5v3H6.5"></path><path d="M8.6 7.6h6.8M8.6 11.2h4.6"></path></svg>查看规则
+        </button>
+        <button class="home-chip" id="btn-home-audio">
+          <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.4L12 18.4V5.6L7.4 9.5z"></path><path d="M15.4 9.2a4 4 0 0 1 0 5.6"></path><path d="M18 6.6a7.6 7.6 0 0 1 0 10.8"></path></svg>设置与音效
+        </button>
+      </div>
+      <div class="home-music pending" id="home-music">
+        <span class="hm-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+        <span class="hm-text" id="home-music-text">轻触屏幕 · 开启背景音乐</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- 选人数 -->
+  <section id="screen-count" class="screen">
+    <div class="panel-card">
+      <button class="btn-back" data-back="home">返回</button>
+      <h2>几个人玩？</h2>
+      <p class="hint">同一台电脑轮流操作，选好人数后依次创建每个人的立体小人。</p>
+      <div class="count-grid" id="count-grid">
+        <button class="count-btn" data-count="2"><b>2</b><span>人</span></button>
+        <button class="count-btn" data-count="3"><b>3</b><span>人</span></button>
+        <button class="count-btn" data-count="4"><b>4</b><span>人</span></button>
+        <button class="count-btn" data-count="5"><b>5</b><span>人</span></button>
+        <button class="count-btn" data-count="6"><b>6</b><span>人</span></button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 创建 / 加入房间 -->
+  <section id="screen-room-setup" class="screen">
+    <div class="panel-card room-card">
+      <button class="btn-back" data-back="home">返回</button>
+      <div class="create-head">
+        <h2 id="room-setup-title">创建房间</h2>
+        <p class="hint" id="room-setup-sub">填好昵称和颜色，系统会生成一个 6 位数字房间码，发给好友即可联机。</p>
+      </div>
+      <div class="room-setup-body">
+        <label class="field-label">你的昵称
+          <input id="room-nickname" type="text" maxlength="8" placeholder="例如：小镇地主" autocomplete="off">
+        </label>
+        <label class="field-label hidden" id="room-code-field">输入 6 位房间码
+          <input id="room-code-input" class="room-code-input" type="text" inputmode="numeric" maxlength="6" placeholder="000000" autocomplete="off">
+        </label>
+        <div class="field-label">小人颜色 <span class="color-name" id="room-color-name">番茄红</span>
+          <div class="color-row" id="room-color-row"></div>
+        </div>
+        <div class="room-error hidden" id="room-error" role="alert"></div>
+        <div class="room-setup-actions">
+          <button class="btn btn-primary btn-lg" id="btn-room-submit">创建房间</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- 等待房间 -->
+  <section id="screen-room-wait" class="screen">
+    <div class="panel-card room-card room-wait-card">
+      <button class="btn-back" id="btn-room-leave">离开房间</button>
+      <div class="room-code-box">
+        <span class="rc-label">房间码 · ROOM CODE</span>
+        <div class="room-code-line">
+          <b id="room-code-display">------</b>
+          <button class="btn btn-ghost btn-sm" id="btn-copy-code">复制</button>
+        </div>
+        <p>把 6 位房间码发给好友，对方在首页点「加入房间」输入即可加入</p>
+      </div>
+      <div class="room-members-head"><b>房间成员</b><span id="room-member-count">1 / 6</span></div>
+      <div id="room-members" class="room-members"></div>
+      <p class="hint room-wait-hint" id="room-wait-hint">等待玩家加入…</p>
+      <div class="room-wait-actions">
+        <button class="btn btn-primary btn-lg" id="btn-room-start">开始游戏</button>
+      </div>
+    </div>
+  </section>
+
+  <!-- 创建角色 -->
+  <section id="screen-create" class="screen">
+    <div class="panel-card create-card">
+      <button class="btn-back" data-back="count">返回</button>
+      <div class="create-head">
+        <h2>创建专属小人</h2>
+        <span class="create-progress" id="create-progress">1 / 4</span>
+        <p class="hint">给小人取个昵称，再挑一个专属颜色。</p>
+      </div>
+      <div class="create-body">
+        <div class="create-avatar" id="create-avatar"></div>
+        <div class="create-form">
+          <label class="field-label">昵称
+            <input id="create-name" type="text" maxlength="8" placeholder="玩家1" autocomplete="off">
+          </label>
+          <div class="field-label">专属颜色 <span class="color-name" id="color-name">番茄红</span>
+            <div class="color-row" id="color-row"></div>
+          </div>
+        </div>
+      </div>
+      <div class="create-actions">
+        <button class="btn btn-primary btn-lg" id="btn-create-next">确认，下一位</button>
+      </div>
+    </div>
+  </section>
+</div>
+
+<!-- 对局 HUD -->
+<div id="hud" class="hidden">
+  <header id="topbar">
+    <div class="brand-mini">大富翁<span>3D</span></div>
+    <div class="top-center">
+      <div class="turn-chip"><span class="turn-dot" id="turn-dot"></span><span id="turn-text">轮到 玩家1</span></div>
+      <div class="round-chip">第 <b id="round-num">1</b> 轮</div>
+      <div class="timer-chip hidden" id="timer-chip">剩余 <b id="timer-text">45:00</b></div>
+      <div class="mp-acting hidden" id="mp-acting" role="status" aria-live="polite"><i></i><span id="mp-acting-text">玩家 正在操作…</span></div>
+    </div>
+    <div class="top-right">
+      <button class="icon-btn" id="btn-music" aria-label="背景音乐开关"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18V6l10-2v12"></path><circle cx="7" cy="18" r="2.4"></circle><circle cx="17" cy="16" r="2.4"></circle></svg><span class="slash"></span></button>
+      <button class="icon-btn" id="btn-sound" aria-label="音效开关"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M4 9v6h4l5 4V5L8 9H4z"></path><path d="M16.5 8.5a5 5 0 0 1 0 7"></path><path d="M19 6a8.5 8.5 0 0 1 0 12"></path></svg><span class="slash"></span></button>
+      <button class="btn btn-ghost btn-sm" id="btn-rules">规则</button>
+      <button class="btn btn-ghost btn-sm" id="btn-settings">设置</button>
+    </div>
+  </header>
+  <aside id="players-panel"></aside>
+  <aside id="log-dock" class="log-dock hidden" aria-live="polite">
+    <div class="log-dock-head">
+      <span class="log-dock-title"><i></i>实时播报</span>
+      <button type="button" class="log-more" id="btn-log-history">播报历史 <b id="log-count">0 / 20</b></button>
+    </div>
+    <div id="log-latest" class="log-latest"></div>
+  </aside>
+  <div id="log-history" class="log-history hidden" role="dialog" aria-label="播报历史">
+    <div class="log-history-card">
+      <div class="log-history-head">
+        <div><b>播报历史</b><small>最近 20 条操作记录</small></div>
+        <button type="button" class="m-close" id="btn-log-close" aria-label="关闭">×</button>
+      </div>
+      <div id="log-history-list" class="log-history-list"></div>
+    </div>
+  </div>
+  <footer id="bottombar">
+    <div class="bottom-inner">
+      <div id="dice-tray">
+        <div class="die" id="die-1"></div>
+        <div class="die" id="die-2"></div>
+        <canvas id="dice-canvas" class="dice-canvas" width="352" height="160" aria-label="立体骰子"></canvas>
+      </div>
+      <button class="btn btn-roll" id="btn-roll">掷骰子</button>
+      <div class="bottom-actions">
+        <button class="btn btn-action" id="btn-build">建造</button>
+        <button class="btn btn-action" id="btn-items">道具</button>
+        <button class="btn btn-action" id="btn-assets">抵押 / 赎回</button>
+        <button class="btn btn-action" id="btn-trade">交易</button>
+      </div>
+    </div>
+    <div id="bottom-status">准备开始</div>
+  </footer>
+</div>
+
+<!-- 弹窗 / Toast / 结算 -->
+<div id="modal-root" class="hidden"></div>
+<div id="local-modal-root" class="hidden"></div>
+<div id="toast-root"></div>
+<div id="endscreen" class="hidden"></div>
+
+<!-- Three.js r147（白名单 CDN + 本地离线兜底） -->
+<script src="https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js" integrity="sha384-vV17nr/rMaJqmeZkFUzXLpHdQ+ME5QHKdydaqqN+3Ga39RJlNrTatJxHwGV4ml2C" crossorigin="anonymous"></script>
+<script>window.THREE || document.write('<script src="lib/three.min.js"><\/script>');</script>
+<script src="js/audio-data.js"></script>
+<script src="js/audio.js"></script>
+<script src="js/config.js"></script>
+<script src="js/scene3d.js"></script>
+<script src="lib/peerjs.min.js"></script>
+<script src="js/online.js"></script>
+<script src="js/game.js"></script>
+</body>
+</html>
