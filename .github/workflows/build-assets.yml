@@ -45,6 +45,14 @@ jobs:
 
       - name: Build embedded audio data
         run: |
+          python3 - <<'PY'
+          p = 'tools/build_audio.py'
+          s = open(p, encoding='utf-8').read()
+          s = s.replace('OUT = r"C:\\Users\\Lenovo\\AppData\\Local\\Temp\\monopoly3d\\audio"', 'import tempfile\nOUT = os.path.join(tempfile.gettempdir(), "monopoly3d_audio_build")')
+          s = s.replace('JS_OUT = r"E:\\豆包文件\\大富翁\\monopoly-3d\\js\\audio-data.js"', 'JS_OUT = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "js", "audio-data.js")')
+          s = s.replace('os.makedirs(os.path.dirname(JS_OUT), exist_ok=True)', 'os.makedirs(os.path.dirname(os.path.abspath(JS_OUT)), exist_ok=True)')
+          open(p, 'w', encoding='utf-8').write(s)
+          PY
           set +e
           python tools/build_audio_ci.py > /tmp/audio.log 2>&1
           rc=$?
