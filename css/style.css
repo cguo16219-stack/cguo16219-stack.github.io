@@ -38,9 +38,10 @@ input, select { font-family: inherit; }
 .hidden { display: none !important; }
 
 /* ---------- 舞台 ---------- */
+/* 对局时 3D 地图向上延伸到页面顶部，顶部回合/轮数/规则/设置等元素原位叠在地图之上（位置不变） */
 #stage {
   position: fixed;
-  left: 254px; right: 14px; top: 66px; bottom: 116px;
+  left: 254px; right: 14px; top: 0; bottom: 116px;
   border-radius: 26px;
   overflow: hidden;
   background: #b7ccd3;
@@ -53,8 +54,8 @@ input, select { font-family: inherit; }
 }
 body.mode-lobby #stage { left: 0; right: 0; top: 0; bottom: 0; border-radius: 0; box-shadow: none; }
 #scene-canvas { width: 100%; height: 100%; display: block; outline: none; cursor: grab; touch-action: none; }
-#scene-canvas.dragging { cursor: grabbing; }
-#scene-canvas.can-poke:not(.dragging) { cursor: pointer; }
+#scene-canvas.dragging, #scene-canvas.rotating { cursor: grabbing; }
+#scene-canvas.can-poke:not(.dragging):not(.rotating) { cursor: pointer; }
 #scene-canvas.dragging ~ .tile-tooltip, body.dragging-map .tile-tooltip { opacity: 0 !important; }
 #webgl-fallback {
   position: absolute; inset: 0;
@@ -654,6 +655,8 @@ body.mode-game .stage-zoom { display: flex; }
 
 /* ---------- 对局 HUD ---------- */
 #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
+/* 其他玩家回合的只读弹窗打开时，让顶栏（规则/设置）、表情、播报等 HUD 浮在遮罩之上仍可操作 */
+body.modal-waiting-active #hud { z-index: 101; }
 #topbar {
   position: fixed; top: 0; left: 0; right: 0; height: 62px;
   display: flex; align-items: center; justify-content: space-between;
@@ -779,13 +782,53 @@ body.mode-game .stage-zoom { display: flex; }
   white-space: nowrap;
   z-index: 2;
 }
-.cash-pop.plus { color: #17945d; }
-.cash-pop.minus { color: #d63a3a; }
+.cash-pop.plus { color: #17945d; animation: cashpop 1.25s ease-out forwards; }
+/* 扣钱：略微沮丧的下坠小字（颜色偏灰紫，不再鲜红弹跳），与柔和叹气音效配合 */
+.cash-pop.minus {
+  color: #7c6472;
+  font-weight: 800;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: rgba(124, 100, 114, 0.11);
+  animation: cashpopSigh 1.45s cubic-bezier(0.22, 0.72, 0.32, 1) forwards;
+}
 @keyframes cashpop {
   0% { opacity: 0; transform: translateY(8px) scale(0.8); }
   18% { opacity: 1; transform: translateY(0) scale(1.18); }
   70% { opacity: 1; transform: translateY(-12px) scale(1); }
   100% { opacity: 0; transform: translateY(-30px) scale(1); }
+}
+@keyframes cashpopSigh {
+  0% { opacity: 0; transform: translateY(-3px) scale(0.86); }
+  16% { opacity: 1; transform: translateY(3px) scale(0.98); }
+  55% { opacity: 1; transform: translateY(11px) scale(0.96); }
+  100% { opacity: 0; transform: translateY(23px) scale(0.92); }
+}
+/* 扣钱时的“泄气”小特效：头像轻轻垂头、卡片略微褪色，右侧飘出一小团灰蓝叹气云 */
+.pcard.deflate { filter: saturate(0.72) brightness(0.975); transition: filter 0.25s ease, box-shadow 0.25s ease; }
+.pcard.deflate .pavatar { animation: avatarSigh 0.95s cubic-bezier(0.25, 0.8, 0.35, 1); }
+.pcard.deflate .pcash { color: #6d5a66; }
+.pcard.deflate::after {
+  content: '';
+  position: absolute;
+  right: 18px; top: 24px;
+  width: 18px; height: 12px;
+  border-radius: 50%;
+  background: rgba(132, 148, 164, 0.42);
+  box-shadow: 7px 2px 0 -2px rgba(132, 148, 164, 0.34), -7px 3px 0 -3px rgba(132, 148, 164, 0.3);
+  pointer-events: none;
+  animation: sighPuff 1.15s ease-out forwards;
+}
+@keyframes avatarSigh {
+  0% { transform: translateY(0) rotate(0deg) scale(1); }
+  22% { transform: translateY(3px) rotate(-7deg) scale(0.94, 0.9); }
+  58% { transform: translateY(2px) rotate(4deg) scale(1.02, 0.98); }
+  100% { transform: translateY(0) rotate(0deg) scale(1); }
+}
+@keyframes sighPuff {
+  0% { opacity: 0; transform: translate(4px, -3px) scale(0.5); }
+  24% { opacity: 0.9; transform: translate(8px, 0) scale(1); }
+  100% { opacity: 0; transform: translate(22px, -16px) scale(1.35); }
 }
 .pcard.shake { animation: cardshake 0.4s ease; }
 @keyframes cardshake {
@@ -1780,7 +1823,7 @@ body.mode-game .stage-zoom { display: flex; }
   .dice-canvas { width: 152px; height: 68px; }
 }
 @media (max-height: 720px) {
-  #stage { top: 60px; bottom: 104px; }
+  #stage { top: 0; bottom: 104px; }
   #bottombar { height: 100px; }
   #players-panel { bottom: 106px; }
   .dice-canvas { width: 140px; height: 64px; }
@@ -2006,3 +2049,168 @@ body.mode-game .stage-zoom { display: flex; }
 .lh-row.good .lh-text { color: #176f52; }
 .lh-row.bad .lh-text { color: #a4472f; }
 .lh-empty { padding: 24px 10px; text-align: center; font-size: 13px; color: #8d9e98; font-weight: 600; }
+
+/* ============================================================
+   v15：表情系统 / 商店 / 等待室改色 / 联机只读弹窗 / 40 格适配
+   ============================================================ */
+/* ---- 左侧头像上的表情按钮 ---- */
+.pavatar { position: relative; }
+.emoji-btn {
+  position: absolute; right: -5px; bottom: -5px;
+  width: 23px; height: 23px; padding: 0; border-radius: 50%;
+  border: 2px solid #fff; background: linear-gradient(180deg, #fff7e6 0%, #ffe2a8 100%);
+  color: #b56a12; cursor: pointer;
+  display: flex; align-items: center; justify-content: center;
+  box-shadow: 0 2px 6px rgba(90, 60, 10, 0.22);
+  transition: transform 0.12s ease, filter 0.15s ease, opacity 0.15s ease;
+  z-index: 3;
+}
+.emoji-btn svg { width: 15px; height: 15px; flex: 0 0 auto; }
+.emoji-btn:hover:not(.cooling) { transform: scale(1.12); }
+.emoji-btn.cooling {
+  filter: grayscale(1); opacity: 0.55; cursor: not-allowed;
+  background: #ecebe7; color: #7d7d7a;
+}
+.emoji-btn .emoji-cd {
+  position: absolute; left: 50%; top: -17px; transform: translateX(-50%);
+  font-size: 9.5px; font-weight: 800; color: #fff; background: rgba(40, 48, 52, 0.78);
+  border-radius: 6px; padding: 0 4px; line-height: 14px; white-space: nowrap;
+  pointer-events: none; display: none;
+}
+.emoji-btn.cooling .emoji-cd { display: block; }
+
+/* ---- 16 格无文字表情图集（4×4，每格 256px；6 种角色配色） ---- */
+.emoji-art {
+  background-repeat: no-repeat;
+  background-size: 400% 400%;
+  background-position: 0% 0%;
+}
+/* 6 种角色配色的表情图集 background-image 定义在 css/emoji-sheets.css（内联 data URI，离线/静态托管均可用） */
+.emoji-i-0  { background-position: 0% 0%; }
+.emoji-i-1  { background-position: 33.333% 0%; }
+.emoji-i-2  { background-position: 66.667% 0%; }
+.emoji-i-3  { background-position: 100% 0%; }
+.emoji-i-4  { background-position: 0% 33.333%; }
+.emoji-i-5  { background-position: 33.333% 33.333%; }
+.emoji-i-6  { background-position: 66.667% 33.333%; }
+.emoji-i-7  { background-position: 100% 33.333%; }
+.emoji-i-8  { background-position: 0% 66.667%; }
+.emoji-i-9  { background-position: 33.333% 66.667%; }
+.emoji-i-10 { background-position: 66.667% 66.667%; }
+.emoji-i-11 { background-position: 100% 66.667%; }
+.emoji-i-12 { background-position: 0% 100%; }
+.emoji-i-13 { background-position: 33.333% 100%; }
+.emoji-i-14 { background-position: 66.667% 100%; }
+.emoji-i-15 { background-position: 100% 100%; }
+
+/* ---- 表情选择弹窗 ---- */
+.modal-card.modal-emoji { width: min(480px, 94vw); }
+.emoji-grid { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 10px; }
+.emoji-pick {
+  width: 100%; aspect-ratio: 1 / 1; padding: 0; border-radius: 18px;
+  border: 2px solid #fff; background-color: #f7f2e6; cursor: pointer;
+  box-shadow: 0 3px 9px rgba(20, 60, 80, 0.1);
+  transition: transform 0.12s ease, box-shadow 0.12s ease;
+}
+.emoji-pick:hover { transform: translateY(-3px) scale(1.05); box-shadow: 0 7px 15px rgba(20, 60, 80, 0.18); }
+.emoji-pick:active { transform: scale(0.95); }
+
+/* ---- 地图内聊天气泡（白色气泡 + 2.5×角色大小，5 秒消失） ---- */
+.emote-layer { position: fixed; inset: 0; z-index: 45; pointer-events: none; overflow: hidden; }
+.emote-bubble {
+  position: absolute; left: 0; top: 0; width: 100px; height: 100px;
+  border-radius: 30%; background: #ffffff;
+  border: 3px solid #fff;
+  box-shadow: 0 8px 22px rgba(10, 40, 52, 0.26), 0 2px 0 rgba(34, 60, 56, 0.08);
+  padding: 0;
+  display: flex; align-items: center; justify-content: center;
+  box-sizing: border-box;
+  opacity: 0; transform: scale(0.35) translateY(12px); transform-origin: 20% 100%;
+  transition: transform 0.26s cubic-bezier(0.2, 1.5, 0.4, 1), opacity 0.2s ease;
+}
+.emote-bubble.show { opacity: 1; transform: scale(1) translateY(0); }
+.emote-bubble.out { opacity: 0 !important; transform: scale(0.82) translateY(6px) !important; transition: transform 0.2s ease, opacity 0.2s ease; }
+/* 表情图要按气泡自身尺寸来绘制：用百分比 padding 会以视口宽度为基准把内容区压成 0 */
+.emote-bubble-art { position: relative; z-index: 1; width: 90%; height: 90%; flex: 0 0 auto; border-radius: 22%; }
+.emote-tail {
+  position: absolute; left: 18%; bottom: -8%; width: 20%; height: 20%;
+  background: #fff; transform: rotate(45deg); border-radius: 3px;
+  box-shadow: 4px 4px 6px rgba(10, 40, 52, 0.1); z-index: 0;
+}
+
+/* ---- 联机非操作玩家：弹窗只读 + 顶部等待条 ---- */
+.modal-wait-banner {
+  position: fixed; top: 74px; left: 50%; transform: translateX(-50%);
+  z-index: 106; pointer-events: none;
+  padding: 9px 20px; border-radius: 999px;
+  background: linear-gradient(180deg, #fff8e7 0%, #ffedc2 100%);
+  border: 2px solid #fff;
+  color: #7b5308; font-size: 14px; font-weight: 800; letter-spacing: 0.4px;
+  box-shadow: 0 6px 18px rgba(120, 80, 10, 0.24), inset 0 1px 0 rgba(255, 255, 255, 0.85);
+  white-space: nowrap; max-width: 92vw; overflow: hidden; text-overflow: ellipsis;
+  animation: actingGlow 1.9s ease-in-out infinite;
+}
+.modal-wait-banner.hidden { display: none; }
+#modal-root.modal-waiting .modal-card button { display: none !important; }
+#modal-root.modal-waiting .modal-card input,
+#modal-root.modal-waiting .modal-card select,
+#modal-root.modal-waiting .modal-card textarea { pointer-events: none; opacity: 0.62; }
+#modal-root.modal-waiting .modal-card { border-color: #f1d490; }
+
+/* ---- 道具商店弹窗 ---- */
+.modal-card.modal-shop { width: min(640px, 96vw); }
+.shop-grid { display: flex; flex-direction: column; gap: 9px; }
+.shop-card {
+  display: flex; align-items: center; gap: 11px;
+  background: #fffdf8; border: 2px solid rgba(34, 60, 56, 0.08);
+  border-radius: 16px; padding: 10px 12px;
+}
+.shop-card.bought { opacity: 0.62; background: #f6f3ea; }
+.shop-card.limited { opacity: 0.5; background: #f6f3ea; }
+.shop-card .item-ico { width: 38px; height: 38px; border-radius: 12px; font-size: 16px; }
+.shop-buy { flex: 0 0 auto; }
+.shop-buy .mini-btn { padding: 8px 11px; font-size: 12.5px; white-space: nowrap; }
+.shop-sold { font-size: 12px; font-weight: 800; color: #7d8f89; padding: 6px 8px; }
+
+/* ---- 等待室颜色状态 / 临时改色 ---- */
+.room-wait-color-edit {
+  margin-top: 12px; padding: 12px 14px;
+  background: #fffdf8; border: 1.5px solid rgba(120, 100, 68, 0.16);
+  border-radius: 16px;
+}
+.rwce-head { display: flex; flex-direction: column; gap: 2px; margin-bottom: 8px; }
+.rwce-head b { font-size: 13px; font-weight: 800; color: var(--ink-2); }
+.rwce-head .hint { margin: 0; font-size: 11.5px; line-height: 1.5; }
+.room-wait-color-edit .color-btn { width: 38px; height: 38px; }
+.color-btn.taken { opacity: 0.6; }
+.color-btn.taken::after {
+  content: "!"; position: absolute; right: -3px; top: -5px;
+  width: 15px; height: 15px; border-radius: 50%; background: #d85734; color: #fff;
+  font-size: 11px; font-weight: 800; line-height: 15px; text-align: center;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+}
+.room-color-warn {
+  margin-top: 9px; padding: 8px 10px; border-radius: 10px;
+  background: #fff0ed; border: 1.5px solid #ffc4ba; color: #b23926;
+  font-size: 12.5px; font-weight: 700; line-height: 1.55;
+}
+.room-color-warn.hidden { display: none; }
+.rm-row.dup { border-color: #f0a89b; background: #fff4f1; }
+.rm-row.me { box-shadow: 0 0 0 2px rgba(25, 167, 148, 0.22), 0 3px 9px rgba(20, 60, 80, 0.08); }
+.rm-color-tag {
+  display: inline-flex; align-items: center; gap: 4px; flex: 0 0 auto;
+  font-size: 10px; font-weight: 800; color: #5f706b;
+  background: rgba(34, 60, 56, 0.06); border-radius: 7px; padding: 2px 6px; white-space: nowrap;
+}
+.rm-color-tag i { width: 9px; height: 9px; border-radius: 50%; background: var(--cc); flex: 0 0 auto; }
+.rm-tag.me { background: #d9f3ec; color: #146b5d; }
+.rm-tag.dup { background: #ffd7cf; color: #a2331f; }
+@media (max-width: 560px) {
+  .rm-color-tag { display: none; }
+  .emote-bubble { border-width: 2px; }
+  .modal-wait-banner { top: 64px; font-size: 12.5px; padding: 7px 14px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .emote-bubble, .emote-bubble.show { transition: none; }
+  .modal-wait-banner { animation: none; }
+}

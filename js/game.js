@@ -15,8 +15,11 @@
 
   var SAVE_KEY = 'monopoly3d_save_v1';
   var SETTINGS_KEY = 'monopoly3d_settings_v1';
-  var JAIL_IDX = 9;
-  for (var _i = 0; _i < C.BOARD.length; _i++) { if (C.BOARD[_i].type === 'jail') { JAIL_IDX = _i; break; } }
+  var JAIL_IDX = 11, HOSPITAL_IDX = 20;
+  for (var _i = 0; _i < C.BOARD.length; _i++) {
+    if (C.BOARD[_i].type === 'jail') JAIL_IDX = _i;
+    if (C.BOARD[_i].type === 'hospital') HOSPITAL_IDX = _i;
+  }
 
   var SCENE_READY = false;
   var state = null;            // 当前对局（null = 大厅）
@@ -25,7 +28,7 @@
   var pendingPunish = [];      // 本回合待结算的惩罚队列
   var setup = { count: 0, step: 0, players: [], pickColor: null };
   var endState = null;         // 结算页数据
-  var draftSettings = { v: 2, startCash: C.startCash, timed: false, durationMin: 45, truthPunish: false };
+  var draftSettings = { v: 3, startCash: C.startCash, timed: false, durationMin: 45, truthPunish: false };
   var ONLINE = window.ONLINE || null;
   var activeLocalModal = false;
   var modalMirrorObserver = null;
@@ -35,6 +38,10 @@
   var roomMembers = [];
   var roomBusy = false;
   var guestLockUntil = 0;
+  var hostReplayAction = false;     // 房主替客人回放弹窗点击时为 true（只读守卫放行）
+  var emoteCooldownUntil = {};     // 每名玩家在本机上的表情冷却截止时间
+  var emoteBubbles = [];           // 地图内正在显示的表情气泡
+  var emoteTimer = 0;
   window.__mpDebug = window.__mpDebug || {};
 
   /* ============================================================
@@ -82,7 +89,29 @@
       try { window.Scene3D.disposeMascotPreview(); } catch (e) { /* ignore */ }
     },
     zoomBy: function (f) { if (SCENE_READY) { try { window.Scene3D.zoomBy(f); } catch (e) { /* ignore */ } } },
-    resetZoom: function () { if (SCENE_READY) { try { window.Scene3D.resetZoom(); } catch (e) { /* ignore */ } } }
+    resetZoom: function () { if (SCENE_READY) { try { window.Scene3D.resetZoom(); } catch (e) { /* ignore */ } } },
+    setMine: function (tileIdx, ownerPid) {
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.setMine !== 'function') return;
+      try {
+        var color = (ownerPid != null && state && state.players[ownerPid]) ? getColor(state.players[ownerPid]).hex : null;
+        window.Scene3D.setMine(tileIdx, ownerPid, color);
+      } catch (e) { /* ignore */ }
+    },
+    explodeMine: function (tileIdx) {
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.explodeMine !== 'function') return null;
+      try { return window.Scene3D.explodeMine(tileIdx); } catch (e) { console.error(e); return null; }
+    },
+    animateAmbulance: function (pid, fromTile) {
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.animateAmbulance !== 'function') {
+        return sleep(900);
+      }
+      try { return Promise.resolve(window.Scene3D.animateAmbulance(pid, fromTile, HOSPITAL_IDX)); }
+      catch (e) { console.error(e); return sleep(700); }
+    },
+    getTokenAnchor: function (pid) {
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.getTokenAnchor !== 'function') return null;
+      try { return window.Scene3D.getTokenAnchor(pid); } catch (e) { return null; }
+    }
   };
 
   /* ============================================================
@@ -235,9 +264,9 @@
     bBuild.title = blocked ? '本回合被禁止建造' : '只有停到自己的地块后才能建造 / 升级（每次停留限 1 次，不能建造其他自有地块）';
     bTrade.title = blocked ? '本回合被禁止交易' : '在自己的回合里和其他玩家交换现金 / 地产';
     bAssets.title = '抵押空地换现金、赎回，或拆除建筑回收 50% 建造费';
-    if (bItems) bItems.title = '查看道具背包：使用保释卡 / 护身符 / 遥控骰 / 双倍骰 / 免租卡 / 财运卡';
-    if (bSet) bSet.disabled = !!(has && busy);
-    if (bRules) bRules.disabled = !!(has && busy);
+    if (bItems) bItems.title = '查看道具背包：使用炸弹卡 / 遥控骰 / 双倍骰 / 顺风卡 / 免税卡 / 换位卡 / 财运卡等';
+    if (bSet) bSet.disabled = false;     // 规则 / 设置始终可用（其他玩家操作回合、观察位也可查看）
+    if (bRules) bRules.disabled = false;
   }
   function setBusy(b) { busy = !!b; updateButtons(); }
 
@@ -264,6 +293,10 @@
       if (!raw) return null;
       var s = JSON.parse(raw);
       if (!s || s.v !== 1 || !s.players || s.players.length < 2 || !s.tiles || s.over) return null;
+      // v15 棋盘由 32 格扩为 40 格：旧存档索引与城市位置不兼容，直接作废（避免错位 / 崩溃）
+      if (s.tiles.length !== C.BOARD.length) return null;
+      if (s.players.some(function (pl) { return !pl || typeof pl.pos !== 'number' || pl.pos < 0 || pl.pos >= C.BOARD.length; })) return null;
+      if (!s.mines || typeof s.mines !== 'object') s.mines = {};
       if (!s.settings) s.settings = { startCash: C.startCash, timed: false, durationMin: 45, truthPunish: false, settingsV: 2 };
       // 旧版默认开启现场惩罚：旧存档统一迁移为「默认关闭」，新版本存档再按玩家实际选择读取
       if (s.settings.settingsV === undefined) { s.settings.truthPunish = false; s.settings.settingsV = 2; }
@@ -280,7 +313,10 @@
         if (!pl.items || typeof pl.items !== 'object') pl.items = {};
         if (!pl.buffs || typeof pl.buffs !== 'object') pl.buffs = {};
         if (typeof pl.skipTurns !== 'number') pl.skipTurns = 0;
+        if (typeof pl.restTurns !== 'number') pl.restTurns = 0;
+        if (typeof pl.restReason !== 'string') pl.restReason = '';
         if (pl.forceRoll === undefined) pl.forceRoll = null;
+        if (pl.lastShopCard != null && (typeof pl.lastShopCard !== 'string' || !C.itemById(pl.lastShopCard))) pl.lastShopCard = null;
       });
       // 旧存档兼容：
       // · 旧版只有 level(0~5)、没有 build 字段 → 迁移为 hotel / 空地，等级记为 Lv.1
@@ -312,17 +348,18 @@
       if (raw) {
         var s = JSON.parse(raw);
         if (s && typeof s === 'object') {
-          if (typeof s.startCash === 'number') draftSettings.startCash = clampInt(s.startCash, 5000, 50000, C.startCash);
+          // v3：初始资金默认值由 15000 上调为 20000；旧版自动保存的 15000 默认值不沿用（显式自定义从 v3 起才保留）
+          if (s.v >= 3 && typeof s.startCash === 'number') draftSettings.startCash = clampInt(s.startCash, 5000, 50000, C.startCash);
           if (typeof s.timed === 'boolean') draftSettings.timed = s.timed;
           if (typeof s.durationMin === 'number') draftSettings.durationMin = clampInt(s.durationMin, 10, 180, 45);
-          // v1 版设置默认开启现场惩罚，升级后不读取旧默认值；只有 v2 存档里的显式选择才生效
-          if (s.v === 2 && typeof s.truthPunish === 'boolean') draftSettings.truthPunish = s.truthPunish;
+          // v1 版设置默认开启现场惩罚，升级后不读取旧默认值；v2 / v3 存档里的显式选择才生效
+          if ((s.v === 2 || s.v === 3) && typeof s.truthPunish === 'boolean') draftSettings.truthPunish = s.truthPunish;
         }
       }
     } catch (e) { /* ignore */ }
   }
   function saveDraftSettings() {
-    try { draftSettings.v = 2; localStorage.setItem(SETTINGS_KEY, JSON.stringify(draftSettings)); } catch (e) { /* ignore */ }
+    try { draftSettings.v = 3; localStorage.setItem(SETTINGS_KEY, JSON.stringify(draftSettings)); } catch (e) { /* ignore */ }
   }
   function updateContinueButton() {
     var btn = $('btn-continue-game');
@@ -348,11 +385,12 @@
       return {
         id: i, name: d.name, colorId: d.colorId, cash: settings.startCash,
         pos: 0, inJail: false, jailTurns: 0, bankrupt: false,
-        blocked: false, skipTurns: 0, items: {}, buffs: {}, forceRoll: null
+        blocked: false, skipTurns: 0, restTurns: 0, restReason: '', items: {}, buffs: {}, forceRoll: null,
+        lastShopCard: null
       };
     });
     return {
-      v: 1, players: players, tiles: tiles,
+      v: 1, players: players, tiles: tiles, mines: {},
       current: 0, round: 1, stage: 'start',
       settings: {
         startCash: settings.startCash,
@@ -479,8 +517,11 @@
       var meta = '<span>地产 ' + countProps(i) + '</span>';
       if (p.inJail && !p.bankrupt) meta += '<span class="warn">' + (p.jailTurns > 0 ? '拘留一回合' : '监狱中') + '</span>';
       if (p.skipTurns > 0 && !p.bankrupt) meta += '<span class="warn">下回合休息</span>';
+      if (p.restTurns > 0 && !p.bankrupt) meta += '<span class="warn">' + (p.restReason === 'hospital' ? '医院疗养' : '下回合休息') + '</span>';
       if (p.forceRoll != null && !p.bankrupt) meta += '<span class="warn">遥控骰 ' + p.forceRoll + ' 点</span>';
       if (p.buffs && p.buffs.double && !p.bankrupt) meta += '<span class="warn">双倍骰待用</span>';
+      if (p.buffs && p.buffs.boost && !p.bankrupt) meta += '<span class="warn">顺风卡 +' + p.buffs.boost + ' 步</span>';
+      if (p.buffs && p.buffs.taxFree && !p.bankrupt) meta += '<span class="warn">免税护盾</span>';
       if (p.blocked && !p.bankrupt) meta += '<span class="warn">本回合禁买地 / 建造 / 交易</span>';
       var itemsHtml = '';
       var its = p.items || {};
@@ -488,8 +529,18 @@
         var n = its[ic.id] || 0;
         if (n > 0) itemsHtml += '<span class="item-chip" title="' + esc(ic.name + '：' + ic.desc) + '"><i style="background:' + ic.color + '">' + ic.short + '</i>' + (n > 1 ? '×' + n : '') + '</span>';
       });
+      // 表情按钮：联机时仅在「自己的头像」上显示；单机热座每个角色都有
+      var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
+      var canEmoteBtn = !p.bankrupt && (!onlineNow || i === ONLINE.getMySlot());
+      var cooling = (emoteCooldownUntil[i] || 0) > Date.now();
+      var emoteBtnHtml = '';
+      if (canEmoteBtn) {
+        emoteBtnHtml = '<button type="button" class="emoji-btn' + (cooling ? ' cooling' : '') + '" data-emote-btn="' + i + '" title="发表情（冷却 7 秒）" aria-label="发表情">' +
+          '<svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="9.2" fill="currentColor" opacity="0.16"/><circle cx="12" cy="12" r="9.2" fill="none" stroke="currentColor" stroke-width="1.8"/><circle cx="8.6" cy="10" r="1.25" fill="currentColor"/><circle cx="15.4" cy="10" r="1.25" fill="currentColor"/><path d="M7.8 14.2c1.1 2 2.6 3 4.2 3s3.1-1 4.2-3" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/></svg>' +
+          '<span class="emoji-cd"></span></button>';
+      }
       html += '<div class="pcard' + (isCur ? ' current' : '') + (p.bankrupt ? ' bankrupt' : '') + '" data-pid="' + i + '" style="--pc:' + cdef.hex + ';--pc-light:' + cdef.light + '">' +
-        '<div class="pavatar">' + avatarSvg(cdef) + '</div>' +
+        '<div class="pavatar">' + avatarSvg(cdef) + emoteBtnHtml + '</div>' +
         '<div class="pinfo">' +
           '<div class="pname"><span class="nm">' + esc(p.name) + '</span>' + tags + '</div>' +
           '<div class="pcash' + (p.cash < 1000 ? ' low' : '') + '">¥' + fmt(p.cash) + '</div>' +
@@ -499,6 +550,7 @@
       '</div>';
     });
     panel.innerHTML = html;
+    updateEmoteButtons();
     syncOnline();
   }
   function renderTopbar() {
@@ -530,6 +582,7 @@
       }
     }
     updateTimerText();
+    refreshModalReadOnly();
     syncOnline();
   }
   function updateTimerText() {
@@ -552,15 +605,167 @@
       el.textContent = (delta > 0 ? '+' : '−') + fmt(Math.abs(delta));
       card.appendChild(el);
       if (delta < 0) {
-        card.classList.remove('shake');
+        // 略微沮丧的“泄气”反馈：头像轻垂、卡片短暂褪色，取代原本剧烈的左右抖动
+        card.classList.remove('deflate');
         void card.offsetWidth;
-        card.classList.add('shake');
-        setTimeout(function () { card.classList.remove('shake'); }, 460);
+        card.classList.add('deflate');
+        setTimeout(function () { card.classList.remove('deflate'); }, 1180);
       }
-      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1300);
+      setTimeout(function () { if (el.parentNode) el.parentNode.removeChild(el); }, 1500);
     });
   }
   function renderAll() { renderPlayersPanel(); renderTopbar(); updateButtons(); }
+
+  /* ============================================================
+     表情系统（左侧头像按钮 + 16 个无文字表情 + 地图气泡）
+     ============================================================ */
+  function validEmojiColor(cid) {
+    for (var i = 0; i < C.playerColors.length; i++) if (C.playerColors[i].id === cid) return cid;
+    return 'red';
+  }
+  function updateEmoteButtons() {
+    var now = Date.now();
+    var btns = document.querySelectorAll('#players-panel .emoji-btn');
+    for (var i = 0; i < btns.length; i++) {
+      var b = btns[i];
+      var pid = Number(b.getAttribute('data-emote-btn'));
+      var left = Math.ceil(((emoteCooldownUntil[pid] || 0) - now) / 1000);
+      var cooling = left > 0;
+      b.classList.toggle('cooling', cooling);
+      if (cooling) b.title = '表情冷却中 · 还需 ' + left + ' 秒';
+      else b.title = '发表情（冷却 7 秒）';
+      var cd = b.querySelector('.emoji-cd');
+      if (cd) cd.textContent = cooling ? left + 's' : '';
+    }
+  }
+  function removeEmoteBubble(b, instant) {
+    var idx = emoteBubbles.indexOf(b);
+    if (idx >= 0) emoteBubbles.splice(idx, 1);
+    if (!b || !b.el) return;
+    if (instant) { if (b.el.parentNode) b.el.parentNode.removeChild(b.el); return; }
+    b.el.classList.add('out');
+    setTimeout(function () { if (b.el && b.el.parentNode) b.el.parentNode.removeChild(b.el); }, 220);
+  }
+  function clearEmoteBubbles() {
+    for (var i = emoteBubbles.length - 1; i >= 0; i--) removeEmoteBubble(emoteBubbles[i], true);
+    emoteBubbles = [];
+    if (emoteTimer) { clearInterval(emoteTimer); emoteTimer = 0; }
+    var layer = $('emote-layer');
+    if (layer) layer.innerHTML = '';
+  }
+  function positionEmoteBubbles() {
+    var now = Date.now();
+    for (var i = emoteBubbles.length - 1; i >= 0; i--) {
+      var b = emoteBubbles[i];
+      if (now >= b.expireAt) { removeEmoteBubble(b); continue; }
+      var a = SC.getTokenAnchor(b.pid);
+      if (!a || a.visible === false) { b.el.style.opacity = '0'; continue; }
+      var sz = Math.max(58, Math.min(196, Number(a.size) || 88));
+      b.el.style.width = sz + 'px';
+      b.el.style.height = sz + 'px';
+      b.el.style.left = Math.round(a.x - sz * 0.10) + 'px';
+      b.el.style.top = Math.round(a.y - sz * 0.92) + 'px';
+      b.el.style.opacity = '1';
+    }
+    if (!emoteBubbles.length && emoteTimer) { clearInterval(emoteTimer); emoteTimer = 0; }
+  }
+  function ensureEmoteTimer() {
+    if (emoteTimer) return;
+    emoteTimer = setInterval(positionEmoteBubbles, 40);
+  }
+  function showEmoteBubble(pid, emojiId, colorId) {
+    if (!state || !state.players || !state.players[pid]) return;
+    var layer = $('emote-layer');
+    if (!layer) {
+      layer = document.createElement('div');
+      layer.id = 'emote-layer';
+      layer.className = 'emote-layer';
+      (document.getElementById('hud') || document.body).appendChild(layer);
+    }
+    pid = Number(pid);
+    emojiId = Number(emojiId);
+    if (!isFinite(emojiId) || emojiId < 0 || emojiId > 15) return;
+    var cid = validEmojiColor(colorId || state.players[pid].colorId);
+    // 同一玩家同时只保留一个气泡
+    for (var i = emoteBubbles.length - 1; i >= 0; i--) {
+      if (emoteBubbles[i].pid === pid) removeEmoteBubble(emoteBubbles[i], true);
+    }
+    var el = document.createElement('div');
+    el.className = 'emote-bubble';
+    el.innerHTML = '<div class="emote-bubble-art emoji-art emoji-c-' + cid + ' emoji-i-' + emojiId + '"></div><i class="emote-tail"></i>';
+    layer.appendChild(el);
+    var item = { pid: pid, emojiId: emojiId, colorId: cid, el: el, expireAt: Date.now() + (C.emojiBubbleMs || 5000), _born: Date.now() };
+    emoteBubbles.push(item);
+    ensureEmoteTimer();
+    positionEmoteBubbles();
+    requestAnimationFrame(function () { el.classList.add('show'); });
+    setTimeout(function () { removeEmoteBubble(item); }, (C.emojiBubbleMs || 5000) + 10);
+  }
+  function openEmojiPicker(pid) {
+    if (!state || !state.players[pid]) return;
+    var p = state.players[pid];
+    var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
+    if (onlineNow && pid !== ONLINE.getMySlot()) return;
+    if ((emoteCooldownUntil[pid] || 0) > Date.now()) return;
+    var cdef = getColor(p);
+    var html = '<div class="m-head"><div>' +
+      '<span class="m-kicker">互动表情</span>' +
+      '<h3 class="m-title">' + esc(p.name) + ' 的表情包</h3>' +
+      '<p class="m-sub">16 个无文字表情 · 发送后地图内所有人可见 5 秒 · 冷却 7 秒</p>' +
+      '</div><button class="m-close" data-act="close" aria-label="关闭">×</button></div>' +
+      '<div class="m-body"><div class="emoji-grid">';
+    C.emojiList.forEach(function (e) {
+      html += '<button type="button" class="emoji-pick emoji-art emoji-c-' + cdef.id + ' emoji-i-' + e.id + '" data-pick-emoji="' + e.id + '" title="' + esc(e.name) + '" aria-label="' + esc(e.name) + '"></button>';
+    });
+    html += '</div></div>';
+    var card = openModalShell(html, { local: true, cls: 'modal-emoji' });
+    if (!card) return;
+    card.addEventListener('click', function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest('[data-pick-emoji], [data-act="close"]') : null;
+      if (!b) return;
+      if (b.getAttribute('data-act') === 'close') { closeModal(); return; }
+      var eid = Number(b.getAttribute('data-pick-emoji'));
+      closeModal();
+      sendEmoteFor(pid, eid);
+    });
+    var back = document.querySelector('#local-modal-root .modal-backdrop');
+    if (back) back.addEventListener('click', function () { closeModal(); });
+  }
+  function sendEmoteFor(pid, emojiId) {
+    if (!state || state.over) return;
+    var p = state.players[pid];
+    if (!p || p.bankrupt) return;
+    var now = Date.now();
+    if ((emoteCooldownUntil[pid] || 0) > now) return;
+    var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
+    if (onlineNow && pid !== ONLINE.getMySlot()) return;
+    emoteCooldownUntil[pid] = now + (C.emojiCooldownMs || 7000);
+    if (onlineNow && ONLINE.sendEmote) {
+      ONLINE.sendEmote(emojiId);
+    } else {
+      showEmoteBubble(pid, emojiId, p.colorId);
+    }
+    renderPlayersPanel();
+    updateEmoteButtons();
+  }
+  function handleOnlineEmote(evt) {
+    if (!evt || !state || !state.players) return;
+    var slot = Number(evt.slot);
+    var eid = Number(evt.emojiId);
+    if (!isFinite(slot) || !state.players[slot]) return;
+    if (!isFinite(eid) || eid < 0 || eid > 15) return;
+    showEmoteBubble(slot, eid, evt.colorId || state.players[slot].colorId);
+  }
+  window.__emoteDebug = { send: sendEmoteFor, bubbles: function () { return emoteBubbles.slice(); }, cooldown: emoteCooldownUntil };
+  window.__v15Debug = {
+    refreshModalReadOnly: refreshModalReadOnly,
+    isOnlineNonOperator: isOnlineNonOperator,
+    roomColorDuplicates: roomColorDuplicates,
+    renderRoomWait: renderRoomWait,
+    changeRoomColor: changeRoomColor,
+    injurePlayer: injurePlayer,
+    showModal: showModal
+  };
 
   /* ============================================================
      骰子
@@ -631,6 +836,30 @@
   /* ============================================================
      弹窗内核
      ============================================================ */
+  function isOnlineNonOperator() {
+    if (!ONLINE || !ONLINE.isOnline || !ONLINE.isOnline() || !state || state.over) return false;
+    return state.current !== ONLINE.getMySlot();
+  }
+  // 联机非操作玩家：弹窗内容照常显示，但隐藏所有按钮 / 输入框并提示「等待 X 操作」
+  function refreshModalReadOnly() {
+    var root = $('modal-root');
+    var banner = $('modal-wait-banner');
+    if (!root) return;
+    var wait = !!(isOnlineNonOperator() && !root.classList.contains('hidden'));
+    root.classList.toggle('modal-waiting', wait);
+    // 其他玩家回合的只读弹窗期间，把 HUD 提到弹窗遮罩之上，保证规则/设置/表情等仍可点击
+    document.body.classList.toggle('modal-waiting-active', wait);
+    if (wait) {
+      var p = state.players[state.current];
+      var name = p ? p.name : '其他玩家';
+      if (banner) {
+        banner.textContent = '等待 ' + name + ' 操作…';
+        banner.classList.remove('hidden');
+      }
+    } else if (banner) {
+      banner.classList.add('hidden');
+    }
+  }
   function openModalShell(html, opts) {
     opts = opts || {};
     var isLocal = !!opts.local;
@@ -651,6 +880,7 @@
     root.appendChild(back);
     root.appendChild(card);
     modalOpen = true;
+    refreshModalReadOnly();
     updateButtons();
     return card;
   }
@@ -666,10 +896,15 @@
         // 联机客人关闭镜像弹窗须由房主同步，这里只清理本地显示
         root.classList.add('hidden');
         root.innerHTML = '';
+        root.classList.remove('modal-waiting');
+        document.body.classList.remove('modal-waiting-active');
       }
+      var banner0 = $('modal-wait-banner');
+      if (banner0) banner0.classList.add('hidden');
     }
     var mr = $('modal-root');
     modalOpen = !!(mr && !mr.classList.contains('hidden'));
+    refreshModalReadOnly();
     updateButtons();
   }
   function showModal(opts) {
@@ -700,6 +935,7 @@
         resolve(val);
       }
       card.addEventListener('click', function (ev) {
+        if (isOnlineNonOperator() && !hostReplayAction) return;
         var btn = ev.target && ev.target.closest ? ev.target.closest('button') : null;
         if (!btn || btn.disabled) return;
         var idx = btn.getAttribute('data-idx');
@@ -916,9 +1152,10 @@
     }
     if (d.type === 'start') return '<div class="tt-head"><span class="tt-name">起点</span></div><div class="tt-note">经过或停留在起点，可领取 ¥' + fmt(C.passGoSalary) + ' 工资。</div>';
     if (d.type === 'jail') return '<div class="tt-head"><span class="tt-name">监狱</span></div><div class="tt-note">停留即入狱，并立刻选择：上交 ' + fmt(C.bailCost) + ' 元保释金（或用保释卡）立即出狱；或被拘留一回合，下回合暂停行动。</div>';
-    if (d.type === 'free') return '<div class="tt-head"><span class="tt-name">免费停车</span></div><div class="tt-note">安全休息，不触发任何事件。</div>';
-    if (d.type === 'chance') return '<div class="tt-head"><span class="tt-name">机会</span></div><div class="tt-note">停留抽一张机会卡（现金、移动、入狱' + (punishEnabled() ? '、小 / 中惩罚' : '') + '等）。</div>';
-    if (d.type === 'fate') return '<div class="tt-head"><span class="tt-name">命运</span></div><div class="tt-note">停留抽一张命运卡（现金、移动、入狱' + (punishEnabled() ? '、小 / 中惩罚' : '') + '等）。</div>';
+    if (d.type === 'hospital') return '<div class="tt-head"><span class="tt-name">菜狗医院</span></div><div class="tt-note">平时经过 / 停留没有任何效果；玩家受伤时会派出救护车接回医院，支付 ¥' + fmt(C.hospitalCost) + ' 并停一回合（医保卡可免救护车费）。</div>';
+    if (d.type === 'shop') return '<div class="tt-head"><span class="tt-name">道具商店</span></div><div class="tt-note">停留可购买随机展示的 4 种道具卡（每次到访限购 1 张，且上回买过的卡本次不售卖；共 ' + C.itemCards.length + ' 种：保释卡 / 护身符 / 炸弹卡 / 医保卡 等）。</div>';
+    if (d.type === 'chance') return '<div class="tt-head"><span class="tt-name">机会</span></div><div class="tt-note">停留抽一张机会卡（现金、移动、入狱、受伤住院、道具卡' + (punishEnabled() ? '、小 / 中惩罚' : '') + '等）。</div>';
+    if (d.type === 'fate') return '<div class="tt-head"><span class="tt-name">命运</span></div><div class="tt-note">停留抽一张命运卡（现金、移动、入狱、受伤住院、道具卡' + (punishEnabled() ? '、小 / 中惩罚' : '') + '等）。</div>';
     if (d.type === 'tax') return '<div class="tt-head"><span class="tt-name">' + d.name + '</span></div><div class="tt-note">停留需缴纳 ¥' + fmt(d.amount) + '。</div>';
     return '';
   }
@@ -1101,6 +1338,14 @@
     if (!p) return 'bankrupt';
     amount = Math.max(0, Math.round(amount));
     if (amount <= 0) return 'paid';
+    // 免税卡护盾：下一次缴纳税金 / 罚款自动全额免除
+    if (p.buffs && p.buffs.taxFree && (meta.kind === 'tax' || meta.kind === 'fine')) {
+      p.buffs.taxFree = 0;
+      if (window.AUDIO) AUDIO.sfx('item');
+      renderPlayersPanel();
+      if (!meta.silent) await toast(p.name + ' 的免税护盾生效，免除了' + (meta.label || '本次税款') + ' ¥' + fmt(amount) + '！', 'good');
+      return 'waived';
+    }
     while (p.cash < amount) {
       if (p.bankrupt) return 'bankrupt';
       var gap = amount - p.cash;
@@ -1824,6 +2069,129 @@
     p.pos = target;
     return path.indexOf(0) >= 0;
   }
+  /* ---------- 菜狗医院：救护车接人 + 支付救护车费 + 暂停一回合 ---------- */
+  async function playAmbulanceVisual(idx, fromPos, reason) {
+    if (ONLINE && ONLINE.isHost && ONLINE.isHost() && ONLINE.broadcastAmbulance) {
+      ONLINE.broadcastAmbulance(idx, fromPos, HOSPITAL_IDX, reason || '');
+    }
+    if (window.AUDIO) AUDIO.sfx('ambulance');
+    try { await SC.animateAmbulance(idx, fromPos); } catch (e) { await sleep(700); }
+  }
+  async function injurePlayer(idx, reason, opts) {
+    opts = opts || {};
+    if (!state || state.over) return;
+    var p = state.players[idx];
+    if (!p || p.bankrupt) return;
+    var fromPos = typeof opts.fromPos === 'number' ? opts.fromPos : p.pos;
+    var waived = false;
+    if (itemCount(idx, 'medical') > 0) {
+      consumeItem(idx, 'medical');
+      waived = true;
+    }
+    await playAmbulanceVisual(idx, fromPos, reason);
+    if (!state || state.over || p.bankrupt) return;
+    // 救护车把受伤玩家接回「菜狗」医院
+    p.pos = HOSPITAL_IDX;
+    p.inJail = false; p.jailTurns = 0;
+    p.restTurns = (p.restTurns || 0) + 1;
+    p.restReason = 'hospital';
+    if (ONLINE && ONLINE.isHost && ONLINE.isHost() && ONLINE.broadcastPath) ONLINE.broadcastPath(idx, [HOSPITAL_IDX]);
+    SC.layoutTokens(state.players, true);
+    renderPlayersPanel();
+    var fee = waived ? 0 : C.hospitalCost;
+    if (fee > 0) {
+      await payTo(idx, fee, null, { kind: 'hospital', label: '菜狗医院救护车费', silent: true });
+      if (!p.bankrupt && state && !state.over) {
+        await toast((reason ? (p.name + ' ' + reason + '，') : (p.name + ' 受伤，')) +
+          '救护车送往「菜狗」医院：支付 ¥' + fmt(fee) + ' 救护车费，并暂停一回合', 'bad');
+      }
+    } else {
+      if (window.AUDIO) AUDIO.sfx('item');
+      if (state && !state.over) {
+        await toast((reason ? (p.name + ' ' + reason + '，') : (p.name + ' 受伤，')) +
+          '自动使用医保卡：免除 ¥' + fmt(C.hospitalCost) + ' 救护车费，但仍需在医院暂停一回合', 'bad');
+      }
+    }
+    renderPlayersPanel();
+    saveState();
+  }
+
+  /* ---------- 道具商店：每次到访随机展示 4 种（不含上回买过的卡），每次最多买 1 张 ---------- */
+  function openShopModal(idx) {
+    return new Promise(function (resolve) {
+      var p0 = state.players[idx];
+      if (!p0 || p0.bankrupt) { resolve(); return; }
+      // 同一玩家上一次买过的道具卡本次不再出售
+      var lastId = (typeof p0.lastShopCard === 'string' && C.itemById(p0.lastShopCard)) ? p0.lastShopCard : null;
+      var lastDef = lastId ? C.itemById(lastId) : null;
+      var pool = C.itemCards.filter(function (ic) { return ic.id !== lastId; });
+      for (var i = pool.length - 1; i > 0; i--) {
+        var j = Math.floor(Math.random() * (i + 1));
+        var tmp = pool[i]; pool[i] = pool[j]; pool[j] = tmp;
+      }
+      var offers = pool.slice(0, 4);
+      var boughtId = null;   // 本次到访最多购买 1 张
+      function render() {
+        if (!state || state.over) { closeModal(); resolve(); return; }
+        var p = state.players[idx];
+        if (!p || p.bankrupt) { closeModal(); resolve(); return; }
+        var sub = esc(p.name) + ' · 现金 ¥' + fmt(p.cash) + ' · 每次到访限购 1 张' +
+          (lastDef ? ' · 上回买过的「' + esc(lastDef.name) + '」本次不售卖' : '');
+        var html = '<div class="m-head"><div>' +
+          '<span class="m-kicker">道具商店</span>' +
+          '<h3 class="m-title">挑一件趁手的道具</h3>' +
+          '<p class="m-sub">' + sub + '</p>' +
+          '</div><button class="m-close" data-act="shop-close" aria-label="关闭">×</button></div>' +
+          '<div class="m-body"><div class="shop-grid">';
+        offers.forEach(function (ic) {
+          var isBought = boughtId === ic.id;
+          var limitHit = !!boughtId && !isBought;
+          var afford = p.cash >= ic.price;
+          html += '<div class="shop-card' + (isBought ? ' bought' : (limitHit ? ' limited' : '')) + '">' +
+            '<span class="item-ico" style="background:' + ic.color + '">' + ic.short + '</span>' +
+            '<div class="item-main"><div class="item-name">' + esc(ic.name) + '</div><div class="item-desc">' + esc(ic.desc) + '</div></div>' +
+            '<div class="shop-buy">' + (isBought
+              ? '<span class="shop-sold">已购买</span>'
+              : (limitHit
+                ? '<span class="shop-sold">本次已购 1 张</span>'
+                : '<button class="mini-btn primary" data-act="shop-buy" data-shop-item="' + ic.id + '"' + (afford ? '' : ' disabled') + '>¥' + fmt(ic.price) + (afford ? ' 购买' : ' 现金不足') + '</button>')) +
+            '</div></div>';
+        });
+        html += '</div><p class="m-note">每次到访最多购买 1 张道具卡，买下后本次其余卡片不可再买；你上回买过的卡本次不会出现在货架上。道具会保存在背包里；炸弹卡、遥控骰等需要在掷骰前的准备阶段使用。停在自己的科研所也能随机产出道具卡。</p></div>' +
+          '<div class="m-actions"><button class="btn btn-primary" data-act="shop-close">离开商店</button></div>';
+        var card = openModalShell(html, { cls: 'modal-shop' });
+        if (!card) { resolve(); return; }
+        var closes = card.querySelectorAll('[data-act="shop-close"]');
+        for (var c = 0; c < closes.length; c++) {
+          closes[c].addEventListener('click', function () { closeModal(); resolve(); });
+        }
+        var buys = card.querySelectorAll('[data-act="shop-buy"]');
+        for (var k = 0; k < buys.length; k++) {
+          buys[k].addEventListener('click', function (ev) {
+            if (isOnlineNonOperator() && !hostReplayAction) return;
+            if (boughtId) return; // 本次到访已经买过 1 张
+            var id = ev.currentTarget.getAttribute('data-shop-item');
+            var def = C.itemById(id);
+            if (!def || id === lastId) return;
+            p = state.players[idx];
+            if (!p || p.bankrupt) return;
+            if (p.cash < def.price) { toast('现金不足，买不起「' + def.name + '」', 'bad'); return; }
+            p.cash -= def.price;
+            addItem(idx, def.id, 1);
+            boughtId = id;
+            p.lastShopCard = def.id;
+            if (window.AUDIO) AUDIO.sfx('buy');
+            renderPlayersPanel();
+            flashCash(idx, -def.price);
+            saveState();
+            render();
+          });
+        }
+      }
+      render();
+    });
+  }
+
   /* 进入监狱时立刻让玩家二选一：上交保释金（或使用保释卡）立即出狱 / 被拘留一回合（下回合暂停、再下回合自动出狱） */
   async function promptJailEntry(idx, reason) {
     var p = state.players[idx];
@@ -1852,12 +2220,14 @@
       consumeItem(idx, 'bail');
       if (window.AUDIO) AUDIO.sfx('item');
       p.inJail = false; p.jailTurns = 0;
+      SC.layoutTokens(state.players, true);
       renderPlayersPanel();
       await toast(p.name + ' 使用保释卡，直接出狱，下一回合正常行动！', 'good');
     } else if (res === 'bail' && canPay) {
       p.cash -= C.bailCost;
       if (window.AUDIO) AUDIO.sfx('rent');
       p.inJail = false; p.jailTurns = 0;
+      SC.layoutTokens(state.players, true);
       renderPlayersPanel();
       flashCash(idx, -C.bailCost);
       await toast(p.name + ' 上交 ' + fmt(C.bailCost) + ' 元保释金，立即出狱，下一回合正常行动！', 'good');
@@ -1883,13 +2253,34 @@
   }
 
   /* 抽卡弹窗：卡背升起后等待玩家按下「翻开」按钮 → 3D 翻牌 → 光芒 / 星屑 / 扫光 → 结果按钮浮出 */
-  function showCardDrawModal(kind, p, card) {
+  function showCardDrawModal(kind, p, card, context) {
     return new Promise(function (resolve) {
       var isChance = kind === 'chance';
       var isItem = kind === 'item';
+      var ctx = context || {};
+      var isResearch = isItem && ctx.research === true;
+      var itemFrom = isItem ? (ctx.fromKind || '') : '';
       var label = isItem ? '道具卡' : (isChance ? '机会卡' : '命运卡');
       var mark = isItem ? '道 具' : (isChance ? '机 会' : '命 运');
       var en = isItem ? 'ITEM' : (isChance ? 'CHANCE' : 'FATE');
+      var kicker, title, sub;
+      if (isItem) {
+        if (isResearch) {
+          kicker = '科研所 · 研发成功';
+          title = '研发出一张道具卡';
+          sub = esc(p.name) + ' 停在自己的科研所，获得 1 张道具卡 · 按下按钮后才翻开';
+        } else {
+          var fromChance = itemFrom === 'chance';
+          var fromFate = itemFrom === 'fate';
+          kicker = fromChance ? '机会卡 · 获得道具卡' : (fromFate ? '命运卡 · 获得道具卡' : '卡牌效果 · 获得道具卡');
+          title = '获得一张道具卡';
+          sub = esc(p.name) + ' 从' + (fromChance ? '机会卡' : (fromFate ? '命运卡' : '卡牌')) + '获得 1 张道具卡 · 按下按钮后才翻开';
+        }
+      } else {
+        kicker = isChance ? '机会格' : '命运格';
+        title = '抽到一张' + label;
+        sub = esc(p.name) + ' 抽卡 · 按下按钮后才翻开';
+      }
       var frontHtml = isItem
         ? '<span class="df-tag">' + label + '</span>' +
           '<span class="df-ico" style="background:' + (card.color || '#2fb4a6') + '">' + esc(card.short || '道') + '</span>' +
@@ -1900,9 +2291,9 @@
       for (var s = 0; s < 12; s++) sparks += '<i></i>';
       var html =
         '<div class="m-head"><div>' +
-          '<span class="m-kicker">' + (isItem ? '科研所 · 研发成功' : (isChance ? '机会格' : '命运格')) + '</span>' +
-          '<h3 class="m-title">' + (isItem ? '研发出一张道具卡' : '抽到一张' + label) + '</h3>' +
-          '<p class="m-sub">' + esc(p.name) + (isItem ? ' 停在自己的科研所，获得 1 张道具卡' : ' 抽卡') + ' · 按下按钮后才翻开</p>' +
+          '<span class="m-kicker">' + kicker + '</span>' +
+          '<h3 class="m-title">' + title + '</h3>' +
+          '<p class="m-sub">' + sub + '</p>' +
         '</div></div>' +
         '<div class="m-body">' +
           '<div class="draw-stage ' + kind + '">' +
@@ -2021,6 +2412,18 @@
       await handleLanding(idx);
     } else if (eff.type === 'jail') {
       await sendToJail(idx, '卡片效果');
+    } else if (eff.type === 'hospital') {
+      await injurePlayer(idx, '受伤', { fromPos: p.pos });
+    } else if (eff.type === 'item') {
+      var itemPool = C.itemCards;
+      var got = itemPool[Math.floor(Math.random() * itemPool.length)];
+      addItem(idx, got.id, 1);
+      renderPlayersPanel();
+      if (window.AUDIO) AUDIO.sfx('item');
+      await showCardDrawModal('item', p, { name: got.name, short: got.short, color: got.color, text: got.desc }, { fromKind: kind });
+      renderPlayersPanel();
+      if (state && !state.over) await toast(p.name + ' 获得道具卡「' + got.name + '」，已收入背包', 'good');
+      saveState();
     } else if (eff.type === 'collectAll') {
       var others = state.players.filter(function (x) { return !x.bankrupt && x.id !== idx; });
       for (var i = 0; i < others.length; i++) {
@@ -2077,7 +2480,7 @@
     addItem(idx, def.id, 1);
     renderPlayersPanel();
     if (window.AUDIO) AUDIO.sfx('item');
-    await showCardDrawModal('item', p, { name: def.name, short: def.short, color: def.color, text: def.desc });
+    await showCardDrawModal('item', p, { name: def.name, short: def.short, color: def.color, text: def.desc }, { research: true });
     renderPlayersPanel();
     saveState();
     await toast(p.name + ' 在 ' + city.name + ' 的科研所研发出「' + def.name + '」，已收入背包', 'good');
@@ -2227,6 +2630,26 @@
     if (state.over) return;
     var p = state.players[idx];
     if (!p || p.bankrupt) return;
+    // 地雷优先：任意玩家第一个停留在此格，移除地雷并被炸伤送进菜狗医院（跳过原本格事件）
+    if (state.mines && state.mines[p.pos]) {
+      var minePos = p.pos;
+      delete state.mines[minePos];
+      SC.setMine(minePos, null);
+      // 爆炸特效 + 更明显的爆炸音效；联机房主同步广播给所有客人端
+      SC.explodeMine(minePos);
+      if (window.AUDIO) AUDIO.sfx('bomb');
+      if (ONLINE && ONLINE.isHost && ONLINE.isHost() && ONLINE.broadcastFx) {
+        ONLINE.broadcastFx('mine', { tile: minePos });
+      }
+      // 先让爆炸特效与音效完整呈现约 1 秒，再弹出中央提示，避免提示卡片挡住爆炸画面
+      await sleep(1000);
+      if (!state || state.over || p.bankrupt) return;
+      await toast(p.name + ' 踩中了地雷！', 'bad');
+      if (!state || state.over || p.bankrupt) return;
+      await injurePlayer(idx, '踩中地雷', { fromPos: minePos });
+      renderPlayersPanel();
+      return;
+    }
     var tile = C.BOARD[p.pos];
     if (!tile) return;
     if (tile.type === 'property') await handlePropertyLanding(idx, p.pos);
@@ -2238,7 +2661,12 @@
     else if (tile.type === 'jail') {
       await sendToJail(idx, '停在监狱格');
     }
-    else if (tile.type === 'free') await toast(p.name + ' 停在免费停车位，安全休息', 'info');
+    else if (tile.type === 'shop') {
+      await openShopModal(idx);
+    }
+    else if (tile.type === 'hospital') {
+      // 菜狗医院平时经过 / 停留没有任何效果；只有受伤时由救护车送入
+    }
     if (!state) return;
     renderPlayersPanel();
   }
@@ -2338,6 +2766,7 @@
         consumeItem(idx, 'bail');
         if (window.AUDIO) AUDIO.sfx('item');
         p.inJail = false; p.jailTurns = 0;
+        SC.layoutTokens(state.players, true);
         state.stage = 'roll';
         saveState();
         renderPlayersPanel();
@@ -2352,6 +2781,7 @@
         p.cash -= C.bailCost;
         if (window.AUDIO) AUDIO.sfx('rent');
         p.inJail = false; p.jailTurns = 0;
+        SC.layoutTokens(state.players, true);
         state.stage = 'roll';
         saveState();
         renderPlayersPanel();
@@ -2364,6 +2794,7 @@
       }
       if (res === 'detain') {
         p.inJail = false; p.jailTurns = 0;
+        SC.layoutTokens(state.players, true);
         state.stage = 'roll';
         saveState();
         renderPlayersPanel();
@@ -2408,6 +2839,25 @@
       await endTurn();
       return;
     }
+    // 菜狗医院疗养：跳过本回合
+    if (p.restTurns > 0) {
+      var restReason = p.restReason || 'hospital';
+      p.restTurns -= 1;
+      if (p.restTurns <= 0) p.restReason = '';
+      renderPlayersPanel();
+      saveState();
+      if (window.AUDIO) AUDIO.sfx('step');
+      await showModal({
+        kicker: (restReason === 'hospital' ? '菜狗医院 · 疗养一回合' : '休息 · 暂停一回合'),
+        title: p.name + ' 本回合静养',
+        sub: (restReason === 'hospital' ? '上回合受伤被救护车送到菜狗医院，需要留院观察一回合' : '需要暂停一回合'),
+        body: '<p class="m-note">本回合不能掷骰子、建造或交易，直接轮到下一位玩家。剩余静养回合：' + p.restTurns + '。</p>',
+        buttons: [{ label: '继续', value: 'ok', cls: 'btn-primary grow' }]
+      });
+      if (!state || state.over) return;
+      await endTurn();
+      return;
+    }
     // 罚押到期（下回合自动解除）
     for (var i = 0; i < state.tiles.length; i++) {
       var t = state.tiles[i];
@@ -2424,7 +2874,7 @@
       if (p.jailTurns > 0) {
         p.jailTurns -= 1;
         var released = p.jailTurns <= 0;
-        if (released) { p.jailTurns = 0; p.inJail = false; }
+        if (released) { p.jailTurns = 0; p.inJail = false; SC.layoutTokens(state.players, true); }
         renderPlayersPanel();
         saveState();
         if (window.AUDIO) AUDIO.sfx('step');
@@ -2480,13 +2930,24 @@
     state.stage = 'resolving';
     try {
       var d = await rollDiceAnimated();
-      var steps = d.d1 + d.d2;
+      var baseSteps = d.d1 + d.d2;
+      var steps = baseSteps;
+      var mods = [];
       if (p.buffs && p.buffs.double) {
         p.buffs.double = 0;
         steps *= 2;
+        mods.push('双倍骰 ×2');
+      }
+      if (p.buffs && p.buffs.boost) {
+        var bonusSteps = p.buffs.boost;
+        p.buffs.boost = 0;
+        steps += bonusSteps;
+        mods.push('顺风卡 +' + bonusSteps);
+      }
+      if (mods.length) {
         if (window.AUDIO) AUDIO.sfx('item');
         renderPlayersPanel();
-        await toast(p.name + ' 的双倍骰生效：本次前进 ' + steps + ' 步（' + (d.d1 + d.d2) + ' × 2）！', 'good');
+        await toast(p.name + ' 的' + mods.join(' + ') + '生效：本次前进 ' + steps + ' 步（' + baseSteps + ' 点）！', 'good');
         if (!state || state.over) return;
       }
       await moveForward(idx, steps);
@@ -2689,6 +3150,9 @@
     var lh = $('log-history'); if (lh) lh.classList.add('hidden');
     var ld = $('log-dock'); if (ld) ld.classList.add('hidden');
     var act = $('mp-acting'); if (act) act.classList.add('hidden');
+    clearEmoteBubbles();
+    emoteCooldownUntil = {};
+    refreshModalReadOnly();
     showScreen('screen-home');
     buildLobbyScene();
     if (window.AUDIO) AUDIO.setBgm('bgm_menu');
@@ -2802,6 +3266,8 @@
     pendingPunish = [];
     endState = null;
     SC.disposeMascotPreview();
+    emoteCooldownUntil = {};
+    clearEmoteBubbles();
     state = newState(defs, settings);
     busy = false;
     closeModal();
@@ -2879,20 +3345,26 @@
           var n = itemCount(pid, ic.id);
           if (!n) return;
           any = true;
-          var usableNow = (ic.id === 'lucky' || ic.id === 'double' || ic.id === 'cash');
+          var usableNow = (ic.id === 'lucky' || ic.id === 'double' || ic.id === 'cash' || ic.id === 'bomb' || ic.id === 'taxFree' || ic.id === 'boost' || ic.id === 'swap');
           var op = '';
           if (usableNow) op = '<button class="mini-btn primary" data-use="' + ic.id + '">使用</button>';
           else if (ic.id === 'bail') op = '<span class="item-hint">入狱时弹窗可选使用</span>';
           else if (ic.id === 'shield') op = '<span class="item-hint">触发小 / 中惩罚时弹窗可选使用</span>';
           else if (ic.id === 'freeRent') op = '<span class="item-hint">停在他人地产付费用时弹窗可选使用</span>';
+          else if (ic.id === 'medical') op = '<span class="item-hint">受伤送医时自动使用，免 1000 元救护车费</span>';
           html += '<div class="item-row"><span class="item-ico" style="background:' + ic.color + '">' + ic.short + '</span>' +
             '<div class="item-main"><div class="item-name">' + ic.name + ' ×' + n + '</div><div class="item-desc">' + ic.desc + '</div></div>' +
             '<div class="item-op">' + op + '</div></div>';
         });
         html += '</div>';
-        if (!any) html += '<p class="m-note">背包还是空的。停在自己建造的「科研所」上，每次都能随机获得 1 张道具卡。</p>';
+        if (!any) html += '<p class="m-note">背包还是空的。停在自己建造的「科研所」上可随机获得道具卡，停在「道具商店」可以用现金购买。</p>';
         if (p.buffs && p.buffs.double) html += '<p class="m-note tone-good">当前效果：下一次掷骰的移动步数 ×2（已生效，掷骰后消耗）。</p>';
+        if (p.buffs && p.buffs.boost) html += '<p class="m-note tone-good">当前效果：下一次掷骰的移动步数额外 +' + p.buffs.boost + ' 步（已生效，掷骰后消耗）。</p>';
+        if (p.buffs && p.buffs.taxFree) html += '<p class="m-note tone-good">当前效果：下一次缴纳税金 / 罚款全额免除（已生效，触发后消耗）。</p>';
         if (p.forceRoll != null) html += '<p class="m-note tone-good">当前效果：下一次掷骰将固定为 ' + p.forceRoll + ' 点（已生效，掷骰后消耗）。</p>';
+        var bombs = 0;
+        Object.keys(state.mines || {}).forEach(function (k) { if (state.mines[k] && state.mines[k].owner === pid) bombs++; });
+        if (bombs > 0) html += '<p class="m-note tone-bad">地图上你埋下的地雷：' + bombs + ' 颗（任意玩家第一个停留即触发）。</p>';
         html += '</div><div class="m-actions"><button class="btn btn-primary" data-act="close">关闭</button></div>';
         var card = openModalShell(html, { cls: 'modal-items' });
         var closes = card.querySelectorAll('[data-act="close"]');
@@ -2937,6 +3409,74 @@
       p.buffs.double = 1;
       if (window.AUDIO) AUDIO.sfx('item');
       toast(p.name + ' 使用双倍骰：下一次掷骰的移动步数 ×2！', 'good');
+      renderPlayersPanel();
+      saveState();
+      return true;
+    }
+    if (id === 'boost') {
+      var boostDef = C.itemById('boost') || { bonus: 2 };
+      consumeItem(pid, id);
+      if (!p.buffs) p.buffs = {};
+      p.buffs.boost = boostDef.bonus || 2;
+      if (window.AUDIO) AUDIO.sfx('item');
+      toast(p.name + ' 使用顺风卡：下一次掷骰移动步数额外 +' + p.buffs.boost + ' 步！', 'good');
+      renderPlayersPanel();
+      saveState();
+      return true;
+    }
+    if (id === 'taxFree') {
+      consumeItem(pid, id);
+      if (!p.buffs) p.buffs = {};
+      p.buffs.taxFree = 1;
+      if (window.AUDIO) AUDIO.sfx('item');
+      toast(p.name + ' 使用免税卡：下一次缴纳税金 / 罚款时自动全额免除！', 'good');
+      renderPlayersPanel();
+      saveState();
+      return true;
+    }
+    if (id === 'bomb') {
+      if (!state.mines) state.mines = {};
+      if (state.mines[p.pos]) { toast('当前位置已经有地雷了，先离开这里再埋新的吧', 'info'); return false; }
+      consumeItem(pid, id);
+      state.mines[p.pos] = { owner: pid, t: Date.now() };
+      SC.setMine(p.pos, pid);
+      if (window.AUDIO) AUDIO.sfx('item');
+      toast(p.name + ' 在当前位置埋下了一颗地雷！之后第一个停留在此格的玩家会被炸伤送进菜狗医院', 'bad');
+      renderPlayersPanel();
+      saveState();
+      return true;
+    }
+    if (id === 'swap') {
+      var others = state.players.filter(function (x) { return !x.bankrupt && x.id !== pid; });
+      if (!others.length) { toast('没有其他可以交换位置的玩家', 'info'); return false; }
+      var swapBtns = others.map(function (x) {
+        var td = C.BOARD[x.pos];
+        return { label: esc(x.name) + ' · ' + esc(td ? td.name : ('第 ' + x.pos + ' 格')), value: 'swap_' + x.id, cls: 'btn-ghost grow' };
+      });
+      swapBtns.push({ label: '取消', value: 'cancel', cls: 'btn-ghost' });
+      var pick = await showModal({
+        kicker: '道具卡 · 换位卡',
+        title: '选择和谁交换位置',
+        sub: '交换后不会触发新位置的落点事件',
+        body: '<p class="m-note">' + esc(p.name) + ' 当前在「' + esc(C.BOARD[p.pos].name) + '」。选择一名玩家交换棋子位置；若对方和你同格，则不会生效。</p>',
+        buttons: swapBtns
+      });
+      if (!pick || pick === 'cancel') return false;
+      if (itemCount(pid, id) <= 0) return false;
+      var targetId = Number(String(pick).replace('swap_', ''));
+      var tp = state.players[targetId];
+      if (!tp || tp.bankrupt || state.over) return false;
+      if (tp.pos === p.pos) { toast('你们已经在同一格了，不需要换位', 'info'); return false; }
+      consumeItem(pid, id);
+      var myOldPos = p.pos, hisOldPos = tp.pos;
+      p.pos = hisOldPos;
+      tp.pos = myOldPos;
+      if (ONLINE && ONLINE.isHost && ONLINE.isHost()) {
+        if (ONLINE.broadcastPath) { ONLINE.broadcastPath(pid, [p.pos]); ONLINE.broadcastPath(targetId, [tp.pos]); }
+      }
+      SC.layoutTokens(state.players, true);
+      if (window.AUDIO) AUDIO.sfx('item');
+      toast(p.name + ' 使用换位卡，与 ' + tp.name + ' 交换了位置！', 'good');
       renderPlayersPanel();
       saveState();
       return true;
@@ -3059,12 +3599,32 @@
     showScreen('screen-room-setup');
     setTimeout(function () { try { (roomMode === 'join' ? codeInput : nick).focus(); } catch (e) { /* ignore */ } }, 80);
   }
+  function roomColorDuplicates(list) {
+    var byColor = {};
+    (list || []).forEach(function (m) {
+      if (!m || m.connected === false) return;
+      var cid = m.colorId || 'red';
+      (byColor[cid] = byColor[cid] || []).push(m);
+    });
+    var dup = {};
+    Object.keys(byColor).forEach(function (cid) { if (byColor[cid].length > 1) dup[cid] = byColor[cid]; });
+    return dup;
+  }
+  function changeRoomColor(cid) {
+    if (!ONLINE || !ONLINE.isOnline || !ONLINE.isOnline()) return;
+    roomPickColor = cid;
+    if (ONLINE.recolor) ONLINE.recolor(cid);
+    else renderRoomWait();
+  }
   function renderRoomWait() {
     var codeEl = $('room-code-display');
     if (codeEl) codeEl.textContent = (ONLINE && ONLINE.getCode && ONLINE.getCode()) || '------';
     roomMembers = (ONLINE && ONLINE.getMembers) ? ONLINE.getMembers() : [];
     var host = !!(ONLINE && ONLINE.isHost && ONLINE.isHost());
+    var mySlot = (ONLINE && ONLINE.getMySlot) ? ONLINE.getMySlot() : 0;
     var connected = roomMembers.filter(function (m) { return m.connected !== false; }).length;
+    var dupMap = roomColorDuplicates(roomMembers);
+    var dupCount = Object.keys(dupMap).length;
     var cnt = $('room-member-count');
     if (cnt) cnt.textContent = connected + ' / ' + (ONLINE && ONLINE.MAX_PLAYERS ? ONLINE.MAX_PLAYERS : 6);
     var box = $('room-members');
@@ -3073,28 +3633,79 @@
       roomMembers.forEach(function (m) {
         var cdef = getColor({ colorId: m.colorId });
         var off = m.connected === false;
-        html += '<div class="rm-row' + (m.host ? ' host' : '') + (off ? ' offline' : '') + '">' +
+        var isDup = !off && !!dupMap[m.colorId];
+        html += '<div class="rm-row' + (m.host ? ' host' : '') + (off ? ' offline' : '') + (isDup ? ' dup' : '') + (m.slot === mySlot ? ' me' : '') + '">' +
           '<span class="rm-avatar" style="background:' + cdef.light + '">' + avatarSvg(cdef) + '</span>' +
           '<span class="rm-name">' + esc(m.name) + '</span>' +
+          '<span class="rm-color-tag" style="--cc:' + cdef.hex + '"><i></i>' + esc(cdef.name) + '</span>' +
+          (m.slot === mySlot ? '<span class="rm-tag me">我</span>' : '') +
           (m.host ? '<span class="rm-tag">房主</span>' : '') +
+          (isDup ? '<span class="rm-tag dup">颜色重复</span>' : '') +
           (off ? '<span class="rm-tag off">掉线</span>' : '') +
         '</div>';
       });
       box.innerHTML = html;
+    }
+    // 等待室临时改色（6 个颜色都可临时选择，方便解决重复颜色冲突）
+    var mine = null;
+    roomMembers.forEach(function (m) { if (m.slot === mySlot) mine = m; });
+    if (mine) roomPickColor = mine.colorId;
+    var cbox = $('room-wait-colors');
+    if (cbox) {
+      cbox.innerHTML = '';
+      C.playerColors.forEach(function (cdef) {
+        var b = document.createElement('button');
+        b.type = 'button';
+        var dupByOthers = false;
+        roomMembers.forEach(function (m) {
+          if (!m || m.connected === false || m.slot === mySlot) return;
+          if (m.colorId === cdef.id) dupByOthers = true;
+        });
+        b.className = 'color-btn' + (roomPickColor === cdef.id ? ' selected' : '') + (dupByOthers ? ' taken' : '');
+        b.style.background = cdef.hex;
+        b.title = cdef.name + (dupByOthers ? '（其他玩家也在使用，选择前请确认对方会改色）' : '');
+        b.setAttribute('aria-label', cdef.name);
+        b.addEventListener('click', function () { changeRoomColor(cdef.id); });
+        cbox.appendChild(b);
+      });
+    }
+    var warn = $('room-color-warn');
+    if (warn) {
+      if (dupCount > 0) {
+        var parts = Object.keys(dupMap).map(function (cid) {
+          var cname = getColor({ colorId: cid }).name;
+          var names = dupMap[cid].map(function (m) { return m.name; }).join('、');
+          return names + ' 都选了「' + cname + '」';
+        });
+        warn.textContent = '颜色重复：' + parts.join('；') + '。请点击上方色块临时更改颜色，全部颜色唯一后才能开始游戏。';
+        warn.classList.remove('hidden');
+      } else {
+        warn.textContent = '';
+        warn.classList.add('hidden');
+      }
     }
     var hint = $('room-wait-hint');
     var startBtn = $('btn-room-start');
     if (startBtn) {
       if (host) {
         startBtn.classList.remove('hidden');
-        startBtn.disabled = connected < 2;
-        startBtn.textContent = connected < 2 ? '等待至少 2 人加入' : '开始游戏（' + connected + ' 人）';
+        if (dupCount > 0) {
+          startBtn.disabled = true;
+          startBtn.textContent = '颜色重复 · 请先临时改色';
+        } else if (connected < 2) {
+          startBtn.disabled = true;
+          startBtn.textContent = '等待至少 2 人加入';
+        } else {
+          startBtn.disabled = false;
+          startBtn.textContent = '开始游戏（' + connected + ' 人）';
+        }
       } else {
         startBtn.classList.add('hidden');
       }
     }
     if (hint) {
-      if (host) hint.textContent = connected < 2 ? '把房间码发给好友，至少 2 人即可开始（最多 6 人）' : '成员已就位，点击「开始游戏」进入对局';
+      if (dupCount > 0) hint.textContent = '有玩家颜色重复，请先在上方临时更改颜色，颜色全部不同后才能开始游戏';
+      else if (host) hint.textContent = connected < 2 ? '把房间码发给好友，至少 2 人即可开始（最多 6 人）' : '成员已就位，点击「开始游戏」进入对局';
       else hint.textContent = '等待房主开始游戏…（房间满 6 人后无法再加入）';
     }
   }
@@ -3175,6 +3786,11 @@
       roomMembers = ONLINE.getMembers();
       var list = roomMembers.filter(function (m) { return m.connected !== false; }).sort(function (a, b) { return a.slot - b.slot; });
       if (list.length < 2) { toast('至少需要 2 名玩家才能开始游戏', 'info'); return; }
+      if (Object.keys(roomColorDuplicates(list)).length > 0) {
+        renderRoomWait();
+        toast('有玩家颜色重复，请先在等待室临时更改颜色，颜色全部不同后才能开始游戏', 'bad');
+        return;
+      }
       var defs = list.map(function (m) { return { name: m.name, colorId: m.colorId }; });
       var settings = {
         startCash: clampInt(draftSettings.startCash, 5000, 50000, C.startCash),
@@ -3186,6 +3802,8 @@
       pendingPunish = [];
       endState = null;
       SC.disposeMascotPreview();
+      emoteCooldownUntil = {};
+      clearEmoteBubbles();
       state = newState(defs, settings);
       busy = false;
       closeModal();
@@ -3217,7 +3835,10 @@
       else if (typeof msg.state.settings.truthPunish !== 'boolean') msg.state.settings.truthPunish = false;
     }
     if (!msg.state.seenTips) msg.state.seenTips = {};
+    if (!msg.state.mines || typeof msg.state.mines !== 'object') msg.state.mines = {};
     state = msg.state;
+    emoteCooldownUntil = {};
+    clearEmoteBubbles();
     busy = false;
     guestLockUntil = 0;
     SC.disposeMascotPreview();
@@ -3241,6 +3862,7 @@
       else if (typeof ns.settings.truthPunish !== 'boolean') ns.settings.truthPunish = false;
     }
     if (!ns.seenTips) ns.seenTips = {};
+    if (!ns.mines || typeof ns.mines !== 'object') ns.mines = {};
     if (!state) {
       handleRemoteStart({ state: ns, logs: (ONLINE.getLogs ? ONLINE.getLogs() : []) });
       return;
@@ -3280,6 +3902,13 @@
           SC.setTokenVisible(pi, !ns.players[pi].bankrupt);
         }
       }
+      // 同步地雷变化
+      var om = old.mines || {}, nm = ns.mines || {};
+      for (var mi = 0; mi < C.BOARD.length; mi++) {
+        var oo = om[mi] ? om[mi].owner : null;
+        var no = nm[mi] ? nm[mi].owner : null;
+        if (oo !== no) SC.setMine(mi, no);
+      }
       state = ns;
       SC.layoutTokens(state.players, true);
       SC.setActive(state.current);
@@ -3287,6 +3916,7 @@
     guestLockUntil = 0;
     renderAll();
     renderLogDock();
+    refreshModalReadOnly();
     var p = state.players[state.current];
     if (p) setStatus(state.current === ONLINE.getMySlot() ? ('轮到 ' + p.name + ' 掷骰子') : ('等待 ' + p.name + ' 操作…'));
     updateButtons();
@@ -3341,26 +3971,30 @@
   }
   function handleHostModalAction(payload) {
     if (!ONLINE || !ONLINE.isHost() || !payload || !Array.isArray(payload.path)) return;
+    if (!state || state.over || payload.slot !== state.current) return;
     var root = $('modal-root');
     if (!root || root.classList.contains('hidden')) return;
     var el = resolvePath(root, payload.path);
     if (!el) return;
     var target = el.closest ? (el.closest('button, [role="button"], [data-act], [data-idx], [data-use], [data-btype], [data-pick], [data-bid], .m-close, .draw-start, .draw-ok') || el) : el;
     if (target && target.disabled) return;
-    try { target.click(); } catch (e) { console.error('[online modal click]', e); }
+    hostReplayAction = true;
+    try { target.click(); } catch (e) { console.error('[online modal click]', e); } finally { hostReplayAction = false; }
   }
   function handleHostModalInput(payload) {
     if (!ONLINE || !ONLINE.isHost() || !payload || !Array.isArray(payload.path)) return;
+    if (!state || state.over || payload.slot !== state.current) return;
     var root = $('modal-root');
     if (!root || root.classList.contains('hidden')) return;
     var el = resolvePath(root, payload.path);
     if (!el) return;
+    hostReplayAction = true;
     try {
       if (el.type === 'checkbox' || el.type === 'radio') el.checked = !!payload.checked;
       else if (payload.value != null) el.value = payload.value;
       var evName = payload.ev === 'change' ? 'change' : 'input';
       el.dispatchEvent(new Event(evName, { bubbles: true }));
-    } catch (e) { console.error('[online modal input]', e); }
+    } catch (e) { console.error('[online modal input]', e); } finally { hostReplayAction = false; }
   }
 
   /* ---------- 弹窗镜像 ---------- */
@@ -3382,6 +4016,7 @@
       root.classList.add('hidden');
     }
     modalOpen = activeLocalModal || !root.classList.contains('hidden');
+    refreshModalReadOnly();
     updateButtons();
   }
   function scheduleModalMirror() {
@@ -3406,6 +4041,12 @@
     if (!root) return;
     root.addEventListener('click', function (ev) {
       if (!ONLINE || !ONLINE.isGuest()) return;
+      // 非操作玩家：即使通过键盘/脚本触发，也不能向房主发送任何弹窗操作
+      if (isOnlineNonOperator()) {
+        ev.preventDefault();
+        ev.stopPropagation();
+        return;
+      }
       var t = ev.target;
       if (!t || !t.closest) return;
       if (t.closest('input, textarea, select, label')) return;
@@ -3419,6 +4060,7 @@
     }, true);
     function pushInput(ev) {
       if (!ONLINE || !ONLINE.isGuest()) return;
+      if (isOnlineNonOperator()) return;
       var el = ev.target;
       if (!el || !/INPUT|TEXTAREA|SELECT/.test(el.tagName)) return;
       var path = pathFrom(root, el);
@@ -3520,6 +4162,27 @@
         if (entry && entry.text) toast(entry.text, entry.kind || 'info');
       },
       hostLeft: handleHostLeft,
+      emote: handleOnlineEmote,
+      fx: function (msg) {
+        if (!ONLINE || !ONLINE.isGuest() || !msg) return;
+        if (msg.kind === 'mine') {
+          var mt = Number(msg.tile);
+          if (isFinite(mt)) {
+            SC.explodeMine(mt);
+            if (window.AUDIO) AUDIO.sfx('bomb');
+          }
+        }
+      },
+      ambulance: function (msg) {
+        if (!ONLINE || !ONLINE.isGuest() || !msg) return;
+        var slot = Number(msg.slot);
+        if (!isFinite(slot)) return;
+        if (window.AUDIO) AUDIO.sfx('ambulance');
+        // 客人端只播放救护车接人动画；棋子落点由房主 state / path 同步
+        if (SCENE_READY && window.Scene3D && typeof window.Scene3D.animateAmbulance === 'function') {
+          try { window.Scene3D.animateAmbulance(slot, Number(msg.fromTile) || 0, HOSPITAL_IDX); } catch (e) { /* ignore */ }
+        }
+      },
       intent: handleHostIntent,
       modalAction: handleHostModalAction,
       modalInput: handleHostModalInput
@@ -3552,6 +4215,25 @@
       var btn = t && t.closest ? t.closest('button') : null;
       if (btn && !btn.disabled && window.AUDIO) AUDIO.sfx('click');
     }, true);
+
+    var mr = $('modal-root');
+    if (mr) {
+      var guardEvents = ['click', 'pointerdown', 'mousedown', 'keydown'];
+      guardEvents.forEach(function (evName) {
+        mr.addEventListener(evName, function (ev) {
+          if (!isOnlineNonOperator() || hostReplayAction) return;
+          ev.preventDefault();
+          ev.stopPropagation();
+        }, true);
+      });
+    }
+    // 左侧头像上的表情按钮（事件委托，玩家列表重绘后依然有效）
+    var pp = $('players-panel');
+    if (pp) pp.addEventListener('click', function (ev) {
+      var b = ev.target && ev.target.closest ? ev.target.closest('[data-emote-btn]') : null;
+      if (!b) return;
+      openEmojiPicker(Number(b.getAttribute('data-emote-btn')));
+    });
 
     $('btn-new-game').addEventListener('click', onNewGameClick);
     $('btn-continue-game').addEventListener('click', function () { restoreGame(); });
@@ -3644,8 +4326,8 @@
     if (zi) zi.addEventListener('click', function () { SC.zoomBy(1.18); });
     if (zo) zo.addEventListener('click', function () { SC.zoomBy(1 / 1.18); });
     if (zr) zr.addEventListener('click', function () { SC.resetZoom(); });
-    $('btn-rules').addEventListener('click', function () { if (!busy) openRulesModal(); });
-    $('btn-settings').addEventListener('click', function () { if (!busy) openSettingsModal(); });
+    $('btn-rules').addEventListener('click', function () { openRulesModal(); });
+    $('btn-settings').addEventListener('click', function () { openSettingsModal(); });
     $('btn-music').addEventListener('click', function () { AUDIO.setMusicOn(!AUDIO.settings.musicOn); updateAudioButtons(); });
     $('btn-sound').addEventListener('click', function () { AUDIO.setSfxOn(!AUDIO.settings.sfxOn); updateAudioButtons(); });
   }
@@ -3695,6 +4377,7 @@
     syncHomeMusic();
     setInterval(syncHomeMusic, 600);
     setInterval(tick, 400);
+    setInterval(updateEmoteButtons, 250);
   }
 
   initApp();

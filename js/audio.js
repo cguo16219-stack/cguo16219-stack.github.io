@@ -92,7 +92,7 @@ window.AUDIO = (function () {
     notifyBgm();
   }
 
-  // 柔和的小声扣钱音效：用 WebAudio 实时合成（低沉两声下行 + 极轻的硬币余韵），不依赖额外音频文件
+  // 小声、略带沮丧的扣钱音效：柔和的小三度下行“叹气”双音（无清脆金属高频），不刺耳也不抢戏
   var deductCtx = null;
   function playDeduct() {
     try {
@@ -101,7 +101,7 @@ window.AUDIO = (function () {
       if (!deductCtx) deductCtx = new Ctx();
       if (deductCtx.state === 'suspended' && deductCtx.resume) deductCtx.resume();
       var now = deductCtx.currentTime;
-      var vol = clamp(settings.sfxVol * 0.2, 0, 0.25);
+      var vol = clamp(settings.sfxVol * 0.19, 0, 0.24);
       if (vol <= 0) return;
 
       function tone(f0, f1, start, dur, amp, type) {
@@ -111,18 +111,241 @@ window.AUDIO = (function () {
         osc.frequency.setValueAtTime(f0, now + start);
         osc.frequency.exponentialRampToValueAtTime(Math.max(30, f1), now + start + dur);
         g.gain.setValueAtTime(0.0001, now + start);
-        g.gain.linearRampToValueAtTime(amp, now + start + 0.008);
+        g.gain.linearRampToValueAtTime(amp, now + start + 0.012);
         g.gain.exponentialRampToValueAtTime(0.0001, now + start + dur);
         osc.connect(g);
         g.connect(deductCtx.destination);
         osc.start(now + start);
         osc.stop(now + start + dur + 0.02);
       }
-      // 柔和的下行双音，像硬币轻轻落进钱包
-      tone(720, 520, 0, 0.14, vol, 'triangle');
-      tone(450, 330, 0.075, 0.2, vol * 0.85, 'sine');
-      // 极轻的一点金属余韵
-      tone(1280, 1100, 0.02, 0.08, vol * 0.16, 'sine');
+      // 略微沮丧的下行叹气：G4→E4，再接更低更软的 Eb4→B3，尾音轻轻垂下
+      tone(392, 330, 0, 0.17, vol * 0.92, 'triangle');
+      tone(311, 247, 0.14, 0.28, vol, 'sine');
+      tone(247, 196, 0.34, 0.2, vol * 0.34, 'sine');
+    } catch (e) { /* ignore */ }
+  }
+
+  // v15 合成音效：地雷爆炸（低沉爆炸 + 轻震）+ 救护车双音警笛
+  function synthCtx() {
+    var Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!deductCtx) deductCtx = new Ctx();
+    if (deductCtx.state === 'suspended' && deductCtx.resume) deductCtx.resume();
+    return deductCtx;
+  }
+  function playBomb() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.38, 0, 0.46);
+      if (vol <= 0) return;
+      // 低频下坠“轰”声：起点略抬高，保证小音箱也能听到
+      var osc = ctx.createOscillator(), g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(220, now);
+      osc.frequency.exponentialRampToValueAtTime(44, now + 0.46);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.56);
+      osc.connect(g); g.connect(ctx.destination);
+      osc.start(now); osc.stop(now + 0.58);
+      // 中低频“砰”的冲击层
+      var osc2 = ctx.createOscillator(), g2 = ctx.createGain();
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(150, now);
+      osc2.frequency.exponentialRampToValueAtTime(58, now + 0.3);
+      g2.gain.setValueAtTime(0.0001, now);
+      g2.gain.linearRampToValueAtTime(vol * 0.55, now + 0.01);
+      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      osc2.connect(g2); g2.connect(ctx.destination);
+      osc2.start(now); osc2.stop(now + 0.38);
+      // 宽频爆裂噪声：0.38 秒由亮到暗，避免只有听不见的超低频
+      var len = Math.floor(ctx.sampleRate * 0.38);
+      var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      var d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 1.8);
+      var src = ctx.createBufferSource(); src.buffer = buf;
+      var flt = ctx.createBiquadFilter(); flt.type = 'lowpass';
+      flt.frequency.setValueAtTime(2800, now);
+      flt.frequency.exponentialRampToValueAtTime(420, now + 0.36);
+      var ng = ctx.createGain(); ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(vol * 0.82, now + 0.012);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
+      src.connect(flt); flt.connect(ng); ng.connect(ctx.destination);
+      src.start(now);
+    } catch (e) { /* ignore */ }
+  }
+  function playAmbulance() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.13, 0, 0.16);
+      if (vol <= 0) return;
+      var osc = ctx.createOscillator(), g = ctx.createGain();
+      osc.type = 'triangle';
+      // 约 3.35 秒双音警笛（高-低交替），配合进一步放慢后的救护车动画（约 3.46 秒）
+      for (var k = 0; k < 17; k++) {
+        osc.frequency.setValueAtTime(k % 2 ? 610 : 830, now + k * 0.195);
+      }
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.1);
+      g.gain.setValueAtTime(vol, now + 2.95);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 3.36);
+      osc.connect(g); g.connect(ctx.destination);
+      osc.start(now); osc.stop(now + 3.4);
+    } catch (e) { /* ignore */ }
+  }
+
+  // v16 场景互动轻音效：树唰唰 / 灌木沙沙 / 云朵拍枕头 / 人物 duang / 旗帜飘动 / 建筑轻敲
+  // 全部实时合成、音量压得很低（约为常规音效的 1/6 ~ 1/4），不会盖过 BGM 与流程提示音
+  function noiseSrc(ctx, dur) {
+    var len = Math.max(1, Math.floor(ctx.sampleRate * dur));
+    var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+    var d = buf.getChannelData(0);
+    for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * (1 - i / len * 0.25);
+    var src = ctx.createBufferSource();
+    src.buffer = buf;
+    return src;
+  }
+  function swishAt(ctx, now, t0, dur, f0, f1, q, amp, peakAt) {
+    var src = noiseSrc(ctx, dur);
+    var flt = ctx.createBiquadFilter();
+    flt.type = 'bandpass';
+    flt.Q.value = q;
+    flt.frequency.setValueAtTime(f0, now + t0);
+    flt.frequency.exponentialRampToValueAtTime(Math.max(70, f1), now + t0 + dur);
+    var g = ctx.createGain();
+    g.gain.setValueAtTime(0.0001, now + t0);
+    g.gain.linearRampToValueAtTime(amp, now + t0 + dur * peakAt);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + t0 + dur);
+    src.connect(flt); flt.connect(g); g.connect(ctx.destination);
+    src.start(now + t0);
+    src.stop(now + t0 + dur + 0.03);
+  }
+  function thumpAt(ctx, now, t0, dur, f0, f1, amp, type) {
+    var osc = ctx.createOscillator();
+    var g = ctx.createGain();
+    osc.type = type || 'sine';
+    osc.frequency.setValueAtTime(f0, now + t0);
+    osc.frequency.exponentialRampToValueAtTime(Math.max(30, f1), now + t0 + dur);
+    g.gain.setValueAtTime(0.0001, now + t0);
+    g.gain.linearRampToValueAtTime(amp, now + t0 + 0.012);
+    g.gain.exponentialRampToValueAtTime(0.0001, now + t0 + dur);
+    osc.connect(g); g.connect(ctx.destination);
+    osc.start(now + t0);
+    osc.stop(now + t0 + dur + 0.03);
+  }
+  function playPokeTree() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.125, 0, 0.14);
+      if (vol <= 0) return;
+      // “唰——唰”：两下轻柔的树叶摩擦声，高频带通从亮到暗再回亮
+      swishAt(ctx, now, 0, 0.15, 2500, 1400, 0.85, vol * 0.85, 0.24);
+      swishAt(ctx, now, 0.125, 0.21, 1750, 3200, 0.8, vol * 0.62, 0.3);
+      swishAt(ctx, now, 0.02, 0.24, 760, 520, 0.7, vol * 0.2, 0.2);
+    } catch (e) { /* ignore */ }
+  }
+  function playPokeBush() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.095, 0, 0.11);
+      if (vol <= 0) return;
+      // 灌木更矮更轻：短促的沙沙两声
+      swishAt(ctx, now, 0, 0.12, 3100, 2300, 0.9, vol * 0.8, 0.25);
+      swishAt(ctx, now, 0.09, 0.14, 2300, 3400, 0.85, vol * 0.55, 0.3);
+    } catch (e) { /* ignore */ }
+  }
+  function playPokeCloud() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.16, 0, 0.18);
+      if (vol <= 0) return;
+      // “拍枕头”：只响一下闷闷软软的拍击（低频噗声 + 柔和气声），完全没有尖锐高频
+      swishAt(ctx, now, 0, 0.16, 720, 210, 0.55, vol * 0.75, 0.14);
+      thumpAt(ctx, now, 0, 0.15, 150, 72, vol, 'sine');
+    } catch (e) { /* ignore */ }
+  }
+  function playPokeChar() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.13, 0, 0.15);
+      if (vol <= 0) return;
+      // “duang~”：带弹性的橡皮回弹音高，短促又软乎乎
+      var osc = ctx.createOscillator();
+      var g = ctx.createGain();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(185, now);
+      osc.frequency.exponentialRampToValueAtTime(430, now + 0.05);
+      osc.frequency.exponentialRampToValueAtTime(225, now + 0.15);
+      osc.frequency.exponentialRampToValueAtTime(305, now + 0.215);
+      osc.frequency.exponentialRampToValueAtTime(155, now + 0.34);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.012);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.36);
+      osc.connect(g); g.connect(ctx.destination);
+      osc.start(now); osc.stop(now + 0.39);
+      thumpAt(ctx, now, 0, 0.17, 115, 68, vol * 0.42, 'sine');
+    } catch (e) { /* ignore */ }
+  }
+  function playPokeFlag() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.085, 0, 0.1);
+      if (vol <= 0) return;
+      // 旗帜：两下很轻的布料扑动
+      swishAt(ctx, now, 0, 0.13, 460, 820, 0.7, vol * 0.9, 0.3);
+      swishAt(ctx, now, 0.085, 0.16, 620, 360, 0.65, vol * 0.62, 0.26);
+    } catch (e) { /* ignore */ }
+  }
+  function playPokeBuilding() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.105, 0, 0.12);
+      if (vol <= 0) return;
+      // 建筑：软木轻敲“咚”一声
+      thumpAt(ctx, now, 0, 0.11, 235, 135, vol, 'sine');
+      swishAt(ctx, now, 0, 0.08, 950, 320, 0.6, vol * 0.4, 0.12);
+    } catch (e) { /* ignore */ }
+  }
+  // 铁笼敲击：两下短促、清脆的金属“叮—锵”声（音色更亮、余音更短），音量很小，铁笼本身不动
+  function playPokeCage() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.105, 0, 0.12);
+      if (vol <= 0) return;
+      function strike(t0, gain, pitch) {
+        // 非谐泛音更亮、衰减更快 → 清脆金属敲击感
+        var partials = [
+          [587, 1.0, 0.22, 'triangle'],
+          [1175, 0.58, 0.17, 'sine'],
+          [1762, 0.40, 0.125, 'sine'],
+          [2460, 0.27, 0.09, 'sine'],
+          [3320, 0.16, 0.065, 'sine']
+        ];
+        partials.forEach(function (pp) {
+          var osc = ctx.createOscillator();
+          var g = ctx.createGain();
+          osc.type = pp[3] || 'sine';
+          osc.frequency.setValueAtTime(pp[0] * pitch, t0);
+          g.gain.setValueAtTime(0.0001, t0);
+          g.gain.linearRampToValueAtTime(gain * pp[1], t0 + 0.003);
+          g.gain.exponentialRampToValueAtTime(0.0001, t0 + pp[2]);
+          osc.connect(g); g.connect(ctx.destination);
+          osc.start(t0); osc.stop(t0 + pp[2] + 0.02);
+        });
+        // 轻而亮的敲击“叮”声起音
+        swishAt(ctx, now, Math.max(0, t0 - now), 0.045, 4600, 2800, 1.9, gain * 0.42, 0.05);
+      }
+      strike(now, vol, 1.0);
+      strike(now + 0.07, vol * 0.52, 1.045);
     } catch (e) { /* ignore */ }
   }
 
@@ -132,6 +355,15 @@ window.AUDIO = (function () {
   function sfx(name) {
     if (!settings.sfxOn) return;
     if (name === 'deduct') { playDeduct(); return; }
+    if (name === 'bomb') { playBomb(); return; }
+    if (name === 'ambulance') { playAmbulance(); return; }
+    if (name === 'pokeTree') { playPokeTree(); return; }
+    if (name === 'pokeBush') { playPokeBush(); return; }
+    if (name === 'pokeCloud') { playPokeCloud(); return; }
+    if (name === 'pokeChar') { playPokeChar(); return; }
+    if (name === 'pokeFlag') { playPokeFlag(); return; }
+    if (name === 'pokeBuilding') { playPokeBuilding(); return; }
+    if (name === 'pokeCage') { playPokeCage(); return; }
     if (!DATA[name]) return;
     try {
       var pool = sfxPool[name];

@@ -115,14 +115,12 @@
     while (names[base + k]) k++;
     return base + k;
   }
-  function pickColorId(wanted, list) {
+  // 房间颜色要求「所有玩家颜色各不相同」：选择时不再静默替换，保留玩家真实选择，
+  // 由等待室检测重复颜色并禁止开始，玩家需要临时改色后才能继续。
+  function validColorId(wanted) {
     var colors = (window.CONFIG && window.CONFIG.playerColors) || [];
-    var used = {};
-    (list || []).forEach(function (m) { if (m && m.colorId) used[m.colorId] = true; });
-    var valid = colors.some(function (c) { return c.id === wanted; });
-    if (valid && !used[wanted]) return wanted;
-    for (var i = 0; i < colors.length; i++) if (!used[colors[i].id]) return colors[i].id;
-    return wanted || (colors[0] && colors[0].id) || 'red';
+    var ok = colors.some(function (c) { return c.id === wanted; });
+    return ok ? wanted : ((colors[0] && colors[0].id) || 'red');
   }
   function firstFreeSlot() {
     var used = {};
@@ -163,7 +161,7 @@
       var m = {
         slot: slot,
         name: sanitizeName(msg.name, members),
-        colorId: pickColorId(msg.colorId, members),
+        colorId: validColorId(msg.colorId),
         host: false,
         connected: true,
         conn: conn
@@ -183,6 +181,18 @@
       emit('modalAction', { slot: sender.slot, path: msg.path });
     } else if (msg.type === 'modalInput') {
       emit('modalInput', { slot: sender.slot, path: msg.path, value: msg.value, checked: msg.checked, ev: msg.ev });
+    } else if (msg.type === 'recolor') {
+      var cid = validColorId(msg.colorId);
+      if (sender.colorId !== cid) {
+        sender.colorId = cid;
+        broadcastMembers();
+      }
+    } else if (msg.type === 'emote') {
+      var eid = parseInt(msg.emojiId, 10);
+      if (!isFinite(eid) || eid < 0 || eid > 15) return;
+      var evt = { type: 'emote', slot: sender.slot, emojiId: eid, colorId: sender.colorId };
+      broadcast(evt);
+      emit('emote', evt);
     }
   }
   function handleIncoming(conn) {
@@ -202,7 +212,7 @@
     logSeq = 0;
     lastStateJson = '';
     roomCode = '';
-    me = { name: sanitizeName(opts.name, []), colorId: pickColorId(opts.colorId, []) };
+    me = { name: sanitizeName(opts.name, []), colorId: validColorId(opts.colorId) };
     var attempts = 0;
     var done = false;
     function attempt() {
@@ -320,6 +330,12 @@
     } else if (msg.type === 'log') {
       addLog(msg.entry);
       emit('log', msg.entry);
+    } else if (msg.type === 'emote') {
+      emit('emote', msg);
+    } else if (msg.type === 'fx') {
+      emit('fx', msg);
+    } else if (msg.type === 'ambulance') {
+      emit('ambulance', msg);
     } else if (msg.type === 'host-left') {
       handleHostConnClosed();
     }
@@ -411,6 +427,56 @@
     if (mode !== 'host') return;
     broadcast({ type: 'modal', open: !!open, html: String(html || '') });
   }
+  function broadcastAmbulance(slot, fromTile, toTile, reason) {
+    if (mode !== 'host') return;
+    broadcast({ type: 'ambulance', slot: Number(slot) || 0, fromTile: fromTile, toTile: toTile, reason: String(reason || '') });
+  }
+  // 通用场景特效广播（如地雷爆炸），让客人端与房主同步看到 / 听到
+  function broadcastFx(kind, payload) {
+    if (mode !== 'host') return;
+    var msg = { type: 'fx', kind: String(kind || '') };
+    if (payload && typeof payload === 'object') {
+      Object.keys(payload).forEach(function (k) { msg[k] = payload[k]; });
+    }
+    broadcast(msg);
+  }
+  // 表情广播：房主本地直接广播 + 触发自己；客人发给房主，由房主补上 slot / colorId 后广播给所有人（含发送者）
+  function sendEmote(emojiId) {
+    emojiId = parseInt(emojiId, 10);
+    if (!isFinite(emojiId) || emojiId < 0 || emojiId > 15) return false;
+    if (mode === 'host') {
+      var mine = null;
+      for (var i = 0; i < members.length; i++) if (members[i].slot === mySlot) { mine = members[i]; break; }
+      if (!mine) mine = members[0];
+      if (!mine) return false;
+      var evt = { type: 'emote', slot: mine.slot, emojiId: emojiId, colorId: mine.colorId };
+      broadcast(evt);
+      emit('emote', evt);
+      return true;
+    }
+    if (mode === 'guest' && hostConn && hostConn.open) return sendTo(hostConn, { type: 'emote', emojiId: emojiId });
+    return false;
+  }
+  // 等待室临时改色（房主改自己 / 客人通知房主后广播成员列表）
+  function recolor(colorId) {
+    colorId = validColorId(colorId);
+    if (mode === 'host') {
+      var mine = null;
+      for (var i = 0; i < members.length; i++) if (members[i].slot === mySlot) { mine = members[i]; break; }
+      if (!mine) return false;
+      me.colorId = colorId;
+      if (mine.colorId !== colorId) { mine.colorId = colorId; broadcastMembers(); }
+      return true;
+    }
+    if (mode === 'guest') {
+      me.colorId = colorId;
+      for (var j = 0; j < members.length; j++) if (members[j].slot === mySlot) members[j].colorId = colorId;
+      emit('members', publicMembers());
+      if (hostConn && hostConn.open) sendTo(hostConn, { type: 'recolor', colorId: colorId });
+      return true;
+    }
+    return false;
+  }
 
   /* ---------------- 客人发送 ---------------- */
   function sendIntent(action) {
@@ -480,6 +546,10 @@
     broadcastDice: broadcastDice,
     broadcastPath: broadcastPath,
     sendModal: sendModal,
+    broadcastAmbulance: broadcastAmbulance,
+    broadcastFx: broadcastFx,
+    sendEmote: sendEmote,
+    recolor: recolor,
     sendIntent: sendIntent,
     sendModalAction: sendModalAction,
     sendModalInput: sendModalInput,

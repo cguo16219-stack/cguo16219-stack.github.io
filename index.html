@@ -6,6 +6,7 @@
   <title>大富翁 3D · 立体小镇</title>
   <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;500;700;900&family=Noto+Serif+SC:wght@700;900&display=swap">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/emoji-sheets.css">
 </head>
 <body class="mode-lobby">
 
@@ -16,7 +17,7 @@
   <div id="stage-zoom" class="stage-zoom" aria-label="视角缩放">
     <button type="button" id="btn-zoom-in" title="放大视角" aria-label="放大视角"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg></button>
     <button type="button" id="btn-zoom-out" title="缩小视角" aria-label="缩小视角"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M5 12h14"></path></svg></button>
-    <button type="button" id="btn-zoom-reset" title="恢复默认视角（重置缩放与位置）" aria-label="恢复默认视角（重置缩放与位置）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 11.5a7.5 7.5 0 1 1 2.3 5.4"></path><path d="M4.5 5.5v6h6"></path></svg></button>
+    <button type="button" id="btn-zoom-reset" title="恢复默认视角（重置缩放、旋转与位置）" aria-label="恢复默认视角（重置缩放、旋转与位置）"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4.5 11.5a7.5 7.5 0 1 1 2.3 5.4"></path><path d="M4.5 5.5v6h6"></path></svg></button>
   </div>
 </div>
 
@@ -200,6 +201,11 @@
       </div>
       <div class="room-members-head"><b>房间成员</b><span id="room-member-count">1 / 6</span></div>
       <div id="room-members" class="room-members"></div>
+      <div class="room-wait-color-edit" id="room-wait-color-edit">
+        <div class="rwce-head"><b>临时更改我的颜色</b><span class="hint">同一房间角色颜色必须各不相同；出现重复颜色后需改色才能开始</span></div>
+        <div class="color-row" id="room-wait-colors"></div>
+        <div class="room-color-warn hidden" id="room-color-warn" role="alert"></div>
+      </div>
       <p class="hint room-wait-hint" id="room-wait-hint">等待玩家加入…</p>
       <div class="room-wait-actions">
         <button class="btn btn-primary btn-lg" id="btn-room-start">开始游戏</button>
@@ -299,6 +305,7 @@
 
 <!-- 弹窗 / Toast / 结算 -->
 <div id="modal-root" class="hidden"></div>
+<div id="modal-wait-banner" class="modal-wait-banner hidden" role="status" aria-live="polite"></div>
 <div id="local-modal-root" class="hidden"></div>
 <div id="toast-root"></div>
 <div id="endscreen" class="hidden"></div>
