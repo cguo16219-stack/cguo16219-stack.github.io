@@ -15,24 +15,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Sync v11 sources
-        run: |
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/H29AUQVV5.txt" -o /tmp/c0.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/DT8YZ6AZH.txt" -o /tmp/c1.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/CYJDM4XJK.txt" -o /tmp/c2.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/6U4DPAH9B.txt" -o /tmp/c3.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/8LUW5AU8R.txt" -o /tmp/c4.txt
-          sleep 2
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://dpaste.com/FU9WPSVNK.txt" -o /tmp/c5.txt
-          python3 -c "import base64,zipfile,io; parts=[open('/tmp/c%d.txt'%i).read().strip() for i in range(6)]; zipfile.ZipFile(io.BytesIO(base64.b64decode(''.join(parts)))).extractall('.')"
-          ls -la js css
-          grep -c 'getCloudDebug' js/scene3d.js
-          grep -c 'buyLongTip' js/game.js
-
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
