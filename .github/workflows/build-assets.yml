@@ -44,7 +44,16 @@ jobs:
         run: pip install numpy soundfile
 
       - name: Build embedded audio data
-        run: python tools/build_audio_ci.py
+        run: |
+          set +e
+          python tools/build_audio_ci.py > /tmp/audio.log 2>&1
+          rc=$?
+          tail -n 40 /tmp/audio.log
+          if [ $rc -ne 0 ]; then
+            msg=$(tail -n 4 /tmp/audio.log | tr '\n' ' ')
+            echo "::error title=AudioBuild::${msg}"
+            exit 1
+          fi
 
       - name: Download runtime libraries
         run: |
