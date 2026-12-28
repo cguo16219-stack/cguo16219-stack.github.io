@@ -63,6 +63,22 @@ window.Scene3D = (function () {
   var hoverCb = null;
   var hoverDirty = false;
   var hoverClient = { x: 0, y: 0 };
+  // v23：手机竖屏被 CSS 整页旋转 90° 成横屏时，把竖屏视口坐标换算为页面横屏布局坐标（与未旋转时一致）
+  var FORCE_LANDSCAPE_MQ = '(orientation: portrait) and (max-width: 780px) and (hover: none), (orientation: portrait) and (max-width: 780px) and (pointer: coarse)';
+  function isForcedLandscape() {
+    try { return !!(window.matchMedia && window.matchMedia(FORCE_LANDSCAPE_MQ).matches); } catch (e) { return false; }
+  }
+  function layoutRectOf(el) {
+    var r = el.getBoundingClientRect();
+    if (!isForcedLandscape()) return r;
+    var lx = r.top;
+    var ly = (window.innerWidth || 0) - r.right;
+    return { left: lx, top: ly, right: lx + r.height, bottom: ly + r.width, width: r.height, height: r.width };
+  }
+  function clientToLayout(cx, cy) {
+    if (isForcedLandscape()) return { x: cy, y: (window.innerWidth || 0) - cx };
+    return { x: cx, y: cy };
+  }
   var lastHoverIdx = -2;
   var startTime = 0;
   var loopLastNow = 0;
@@ -227,9 +243,10 @@ window.Scene3D = (function () {
 
   function pickInteractAtClient(cx, cy) {
     if (!canvas) return null;
-    var rect = canvas.getBoundingClientRect();
+    var rect = layoutRectOf(canvas);
     if (!rect.width || !rect.height) return null;
-    return pickInteractAt(((cx - rect.left) / rect.width) * 2 - 1, -((cy - rect.top) / rect.height) * 2 + 1);
+    var p = clientToLayout(cx, cy);
+    return pickInteractAt(((p.x - rect.left) / rect.width) * 2 - 1, -((p.y - rect.top) / rect.height) * 2 + 1);
   }
 
   function pokeTarget(t, hitPoint) {
@@ -2097,7 +2114,7 @@ window.Scene3D = (function () {
     if (!tok || tok.hidden || !tok.group.visible) return null;
     if (!_anchorV) _anchorV = new THREE.Vector3();
     var g = tok.group;
-    var rect = canvas.getBoundingClientRect();
+    var rect = layoutRectOf(canvas);
     if (!rect.width || !rect.height) return null;
     function proj(x, y, z) {
       _anchorV.set(x, y, z).project(camera);
@@ -3503,12 +3520,12 @@ window.Scene3D = (function () {
     if (document.body && document.body.classList.contains('mode-game')) {
       var panel = document.getElementById('players-panel');
       if (panel) {
-        var pr = panel.getBoundingClientRect();
+        var pr = layoutRectOf(panel);
         if (pr.width > 2 && pr.height > 2) left = Math.min(Math.max(pr.right + 10, 0), fitW * 0.42);
       }
       var bar = document.getElementById('bottombar');
       if (bar) {
-        var br = bar.getBoundingClientRect();
+        var br = layoutRectOf(bar);
         if (br.height > 2) bottom = Math.max(fitH * 0.55, fitH - br.height + 8);
       }
       right = fitW - 14;
@@ -3681,13 +3698,15 @@ window.Scene3D = (function () {
       var a = pointers[ids[0]], b = pointers[ids[1]];
       return Math.sqrt((a.x - b.x) * (a.x - b.x) + (a.y - b.y) * (a.y - b.y));
     }
+    function evPoint(ev) { return clientToLayout(ev.clientX, ev.clientY); }
     function setPointer(ev) {
-      var rect = canvas.getBoundingClientRect();
+      var rect = layoutRectOf(canvas);
       if (!rect.width || !rect.height) return;
-      pointer.x = ((ev.clientX - rect.left) / rect.width) * 2 - 1;
-      pointer.y = -((ev.clientY - rect.top) / rect.height) * 2 + 1;
-      hoverClient.x = ev.clientX;
-      hoverClient.y = ev.clientY;
+      var p = evPoint(ev);
+      pointer.x = ((p.x - rect.left) / rect.width) * 2 - 1;
+      pointer.y = -((p.y - rect.top) / rect.height) * 2 + 1;
+      hoverClient.x = p.x;
+      hoverClient.y = p.y;
       hoverDirty = true;
     }
     canvas.style.touchAction = 'none';
@@ -3698,7 +3717,8 @@ window.Scene3D = (function () {
       if (ev.pointerType === 'mouse' && ev.button === 1) {
         ev.preventDefault();
         rotateId = ev.pointerId;
-        rotLastX = ev.clientX; rotLastY = ev.clientY;
+        var rp0 = evPoint(ev);
+        rotLastX = rp0.x; rotLastY = rp0.y;
         try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
         pointer.set(999, 999); hoverDirty = true;
         canvas.classList.remove('can-poke');
@@ -3706,11 +3726,12 @@ window.Scene3D = (function () {
         return;
       }
       if (ev.pointerType === 'mouse' && ev.button !== 0) return;
-      pointers[ev.pointerId] = { x: ev.clientX, y: ev.clientY };
+      var p0 = evPoint(ev);
+      pointers[ev.pointerId] = { x: p0.x, y: p0.y };
       try { canvas.setPointerCapture(ev.pointerId); } catch (e) { /* ignore */ }
       if (pCount() === 1) {
         dragId = ev.pointerId; dragging = false;
-        lastX = downX = ev.clientX; lastY = downY = ev.clientY;
+        lastX = downX = p0.x; lastY = downY = p0.y;
         canvas.classList.remove('can-poke');
       } else {
         // 多指进入捏合缩放：取消单指拖动，避免与缩放冲突
@@ -3721,8 +3742,9 @@ window.Scene3D = (function () {
     canvas.addEventListener('pointermove', function (ev) {
       if (ev.pointerId === rotateId) {
         ev.preventDefault();
-        var rdx = ev.clientX - rotLastX, rdy = ev.clientY - rotLastY;
-        rotLastX = ev.clientX; rotLastY = ev.clientY;
+        var rp = evPoint(ev);
+        var rdx = rp.x - rotLastX, rdy = rp.y - rotLastY;
+        rotLastX = rp.x; rotLastY = rp.y;
         // 水平拖动：向右拖画面逆时针转，向左拖顺时针转；垂直拖动：上下调整俯仰（限位内）
         targetAz += rdx * ROTATE_AZ_SENS;
         targetElev = clamp(targetElev + rdy * ROTATE_ELEV_SENS, CAM_ELEV_MIN, CAM_ELEV_MAX);
@@ -3731,8 +3753,10 @@ window.Scene3D = (function () {
       }
       setPointer(ev);
       if (!pointers[ev.pointerId]) return;
-      pointers[ev.pointerId].x = ev.clientX;
-      pointers[ev.pointerId].y = ev.clientY;
+      var pm = evPoint(ev);
+      var pdx = pm.x - lastX, pdy = pm.y - lastY;
+      pointers[ev.pointerId].x = pm.x;
+      pointers[ev.pointerId].y = pm.y;
       if (pCount() >= 2) {
         var d = pDist();
         if (pinchLast > 0 && d > 0) zoomBy(d / pinchLast);
@@ -3740,9 +3764,9 @@ window.Scene3D = (function () {
         return;
       }
       if (ev.pointerId === dragId) {
-        var dx = ev.clientX - lastX, dy = ev.clientY - lastY;
-        lastX = ev.clientX; lastY = ev.clientY;
-        if (!dragging && Math.abs(ev.clientX - downX) + Math.abs(ev.clientY - downY) > 5) {
+        var dx = pdx, dy = pdy;
+        lastX = pm.x; lastY = pm.y;
+        if (!dragging && Math.abs(pm.x - downX) + Math.abs(pm.y - downY) > 5) {
           dragging = true;
           canvas.classList.add('dragging');
         }
@@ -3764,8 +3788,9 @@ window.Scene3D = (function () {
       }
       if (!pointers[ev.pointerId]) return;
       // 轻点（非拖动、非双指捏合）时拾取场景里的可互动对象
+      var prp = evPoint(ev);
       var wasTap = ev.type === 'pointerup' && ev.pointerId === dragId && !dragging && pCount() === 1 &&
-        Math.abs(ev.clientX - downX) + Math.abs(ev.clientY - downY) <= 7;
+        Math.abs(prp.x - downX) + Math.abs(prp.y - downY) <= 7;
       delete pointers[ev.pointerId];
       try {
         if (canvas.hasPointerCapture && canvas.hasPointerCapture(ev.pointerId)) canvas.releasePointerCapture(ev.pointerId);
@@ -4438,13 +4463,15 @@ window.Scene3D = (function () {
       // 指针拖拽旋转（松手静置后缓慢回摆到面向镜头的角度）
       var onDown = function (ev) {
         if (!mp) return;
-        mp.dragging = true; mp.lastX = ev.clientX; mp.lastInteract = performance.now();
+        var p = clientToLayout(ev.clientX, ev.clientY);
+        mp.dragging = true; mp.lastX = p.x; mp.lastInteract = performance.now();
         canvasEl.style.cursor = 'grabbing';
         try { canvasEl.setPointerCapture(ev.pointerId); } catch (e) {}
       };
       var onMove = function (ev) {
         if (!mp || !mp.dragging) return;
-        var dx = ev.clientX - mp.lastX; mp.lastX = ev.clientX;
+        var p = clientToLayout(ev.clientX, ev.clientY);
+        var dx = p.x - mp.lastX; mp.lastX = p.x;
         mp.targetYaw += dx * 0.011;
         mp.lastInteract = performance.now();
       };
@@ -4577,7 +4604,7 @@ window.Scene3D = (function () {
       });
     },
     getCloudDebug: function () {
-      var rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
+      var rect = canvas ? layoutRectOf(canvas) : { left: 0, top: 0, width: 1, height: 1 };
       return cloudItems.map(function (c) {
         var v = new THREE.Vector3();
         c.group.getWorldPosition(v);
@@ -4605,7 +4632,7 @@ window.Scene3D = (function () {
       };
     },
     getJailDebug: function () {
-      var rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
+      var rect = canvas ? layoutRectOf(canvas) : { left: 0, top: 0, width: 1, height: 1 };
       var v = new THREE.Vector3();
       function screenOf(obj, dy) {
         obj.getWorldPosition(v);
@@ -4640,7 +4667,7 @@ window.Scene3D = (function () {
     },
     getInteractDebug: function () {
       var v = new THREE.Vector3();
-      var rect = canvas ? canvas.getBoundingClientRect() : { left: 0, top: 0, width: 1, height: 1 };
+      var rect = canvas ? layoutRectOf(canvas) : { left: 0, top: 0, width: 1, height: 1 };
       return interactTargets.map(function (t) {
         t.root.getWorldPosition(v);
         v.y += t.clickHeight;

@@ -23,6 +23,15 @@
     contrast: { min: 85, max: 115, label: '对比度' }
   };
   var visualSettings = { sat: 100, bright: 100, contrast: 100 };
+  // v23：手机竖屏（系统未自动横屏 / 锁定竖屏）时由 CSS 整页旋转 90° 成横屏
+  var FORCE_LANDSCAPE_MQ = '(orientation: portrait) and (max-width: 780px) and (hover: none), (orientation: portrait) and (max-width: 780px) and (pointer: coarse)';
+  function isForcedLandscape() {
+    try { return !!(window.matchMedia && window.matchMedia(FORCE_LANDSCAPE_MQ).matches); } catch (e) { return false; }
+  }
+  function layoutViewportSize() {
+    if (isForcedLandscape()) return { w: window.innerHeight || 1, h: window.innerWidth || 1 };
+    return { w: window.innerWidth || 1, h: window.innerHeight || 1 };
+  }
   var JAIL_IDX = 11, HOSPITAL_IDX = 20;
   for (var _i = 0; _i < C.BOARD.length; _i++) {
     if (C.BOARD[_i].type === 'jail') JAIL_IDX = _i;
@@ -1175,10 +1184,11 @@
     tt.innerHTML = html;
     tt.classList.remove('hidden');
     var w = 240, h = tt.offsetHeight || 150;
-    var left = Math.min(window.innerWidth - w - 10, x + 16);
+    var vp = layoutViewportSize();
+    var left = Math.min(vp.w - w - 10, x + 16);
     if (left < 8) left = 8;
     var top = y + 18;
-    if (top + h > window.innerHeight - 10) top = Math.max(8, y - h - 14);
+    if (top + h > vp.h - 10) top = Math.max(8, y - h - 14);
     tt.style.left = left + 'px';
     tt.style.top = top + 'px';
   }
