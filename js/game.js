@@ -1026,7 +1026,7 @@
      规则弹窗 / 设置弹窗
      ============================================================ */
   function openRulesModal() {
-    var html = '<div class="m-head"><div><h3 class="m-title">规则速查</h3><p class="m-sub">大富翁 3D · 真心话大冒险版</p></div><button class="m-close" data-act="close" aria-label="关闭">×</button></div><div class="m-body rules-body">';
+    var html = '<div class="m-head"><div><h3 class="m-title">规则速查</h3><p class="m-sub">骰号玩家：小镇大富翁</p></div><button class="m-close" data-act="close" aria-label="关闭">×</button></div><div class="m-body rules-body">';
     C.rules.forEach(function (sec) {
       html += '<div class="rule-sec"><h4>' + sec.h + '</h4><ul>';
       sec.p.forEach(function (line) { html += '<li>' + line + '</li>'; });
@@ -3190,6 +3190,21 @@
     };
     SC.refreshAll(demo);
   }
+  var sceneTransitionTimer = 0;
+  function playSceneTransition(mode) {
+    var el = $('scene-transition');
+    if (!el) return;
+    var cap = $('scene-transition-caption');
+    var toLobby = mode !== 'game';
+    if (cap) cap.textContent = toLobby ? '返回小镇大厅' : '正在进入小镇对局';
+    el.classList.toggle('to-lobby', toLobby);
+    el.classList.remove('active');
+    // 强制重排，保证连续切换时过场动画都能从头播放
+    void el.offsetWidth;
+    el.classList.add('active');
+    clearTimeout(sceneTransitionTimer);
+    sceneTransitionTimer = setTimeout(function () { el.classList.remove('active'); }, 1020);
+  }
   function enterGameView() {
     $('lobby').classList.add('hidden');
     $('hud').classList.remove('hidden');
@@ -3197,6 +3212,7 @@
     document.body.classList.remove('mode-lobby');
     document.body.classList.add('mode-game');
     var tt = $('tile-tooltip'); if (tt) tt.classList.add('hidden');
+    playSceneTransition('game');
     setTimeout(function () { SC.resize(); }, 80);
   }
   function leaveToLobby() {
@@ -3226,11 +3242,18 @@
     emoteCooldownUntil = {};
     refreshModalReadOnly();
     showScreen('screen-home');
+    playSceneTransition('lobby');
     buildLobbyScene();
     if (window.AUDIO) AUDIO.setBgm('bgm_menu');
     updateContinueButton();
     updateButtons();
-    setTimeout(function () { SC.resize(); }, 80);
+    setTimeout(function () {
+      SC.resize();
+      if (window.LoginTown) {
+        window.LoginTown.start();
+        window.LoginTown.resize();
+      }
+    }, 80);
   }
 
   function startSetup(count) {
@@ -4439,6 +4462,9 @@
     installOnlineHandlers();
     bindEvents();
     loadScene();
+    if (window.LoginTown) {
+      try { window.LoginTown.start(); } catch (e3) { console.error('[login-town init failed]', e3); }
+    }
     buildLobbyScene();
     showScreen('screen-home');
     updateContinueButton();

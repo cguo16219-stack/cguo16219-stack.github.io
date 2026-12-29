@@ -2051,32 +2051,108 @@ window.Scene3D = (function () {
     }
   }
 
-  /* ---------------- 救护车动画：医院 → 受伤玩家格 → 接人回医院 ---------------- */
+  /* ---------------- 救护车动画：沿棋盘环形主路 医院 → 受伤玩家格 → 接人回医院 ---------------- */
+  var ringRouteCache = null;
+  function wrap01(u) { return ((u % 1) + 1) % 1; }
+  // 环形主路：用闭合样条串起全部 40 个棋盘格中心，拐角自然圆滑，救护车全程不离开环形道路
+  function ensureRingRoute() {
+    if (ringRouteCache) return ringRouteCache;
+    var n = C.BOARD.length;
+    var pts = [];
+    for (var i = 0; i < n; i++) pts.push(new THREE.Vector3(C.BOARD[i].x, 0, C.BOARD[i].z));
+    var curve = new THREE.CatmullRomCurve3(pts, true, 'centripetal', 0.5);
+    curve.arcLengthDivisions = 1200;
+    curve.updateArcLengths();
+    var len = curve.getLength();
+    var tileU = [];
+    var probe = new THREE.Vector3();
+    var S = 480;
+    for (var t = 0; t < n; t++) {
+      var center = pts[t], bestU = 0, bestD = Infinity;
+      for (var s = 0; s < S; s++) {
+        var u = s / S;
+        curve.getPointAt(u, probe);
+        var d2 = (probe.x - center.x) * (probe.x - center.x) + (probe.z - center.z) * (probe.z - center.z);
+        if (d2 < bestD) { bestD = d2; bestU = u; }
+      }
+      // 三分细化，精确对准格子中心对应的弧长参数
+      var lo = bestU - 1 / S, hi = bestU + 1 / S;
+      for (var r = 0; r < 26; r++) {
+        var m1 = lo + (hi - lo) / 3, m2 = hi - (hi - lo) / 3;
+        curve.getPointAt(wrap01(m1), probe);
+        var d1 = (probe.x - center.x) * (probe.x - center.x) + (probe.z - center.z) * (probe.z - center.z);
+        curve.getPointAt(wrap01(m2), probe);
+        var d2b = (probe.x - center.x) * (probe.x - center.x) + (probe.z - center.z) * (probe.z - center.z);
+        if (d1 < d2b) hi = m2; else lo = m1;
+      }
+      tileU.push(wrap01((lo + hi) / 2));
+    }
+    var hospitalIdx = -1;
+    for (var h = 0; h < n; h++) { if (C.BOARD[h].type === 'hospital') { hospitalIdx = h; break; } }
+    if (hospitalIdx < 0) hospitalIdx = 20;
+    ringRouteCache = { curve: curve, length: len, tileU: tileU, hospitalIdx: hospitalIdx, p: new THREE.Vector3(), q: new THREE.Vector3() };
+    return ringRouteCache;
+  }
+
   function animateAmbulance(playerIdx, fromTile, toTile) {
     return new Promise(function (resolve) {
       if (!ambulance || !C.BOARD[fromTile] || !C.BOARD[toTile]) { setTimeout(resolve, 700); return; }
       var a = C.BOARD[fromTile], b = C.BOARD[toTile];
       var tok = tokens[playerIdx];
       var g = ambulance;
+      var route = ensureRingRoute();
+      var curve = route.curve;
+      var uStart = route.tileU[route.hospitalIdx];
+      var uTarget = route.tileU[fromTile];
+      var fwd = wrap01(uTarget - uStart);
+      var back = 1 - fwd;
+      var dir = fwd <= back ? 1 : -1;
+      var span = dir > 0 ? fwd : back;
+      var dist = span * route.length;
+      // 沿环路的真实路程决定时长：保持慢速、平稳，与之前相比整体更慢一些
+      var outDur = clamp(dist * 0.036 + 0.9, 1.45, 2.45);
+      var backDur = clamp(dist * 0.042 + 1.0, 1.7, 2.7);
+      var pickupDur = 0.26;
+      var routeRec = {
+        route: 'ring', fromTile: fromTile, toTile: toTile, hospitalTile: route.hospitalIdx,
+        dir: dir, span: +span.toFixed(4), length: +dist.toFixed(3), ringLength: +route.length.toFixed(3),
+        outDur: +outDur.toFixed(3), pickupDur: pickupDur, backDur: +backDur.toFixed(3),
+        totalDur: +(outDur + pickupDur + backDur).toFixed(3), path: []
+      };
+      ambulanceState.routeRec = routeRec;
+      ambulanceState.route = 'ring';
       g.visible = true;
       g.scale.setScalar(1);
       ambulanceState.active = true;
-      function drive(x0, z0, x1, z1, dur) {
-        var ang = Math.atan2(-(z1 - z0), x1 - x0);
+      function driveRing(fromU, spanLen, direction, dur) {
         return tween(dur, function (e, p) {
+          var u = wrap01(fromU + direction * spanLen * e);
+          curve.getPointAt(u, route.p);
+          curve.getPointAt(wrap01(u + direction * 0.0018), route.q);
+          var tx = route.q.x - route.p.x, tz = route.q.z - route.p.z;
+          var ang = (Math.abs(tx) + Math.abs(tz) > 1e-8) ? Math.atan2(-tz, tx) : g.rotation.y;
           // 车轮底部位于地砖顶面之上（AMB_BASE_Y），叠加轻微上下颠簸，确保不陷进地砖
-          g.position.set(x0 + (x1 - x0) * e, AMB_BASE_Y + Math.abs(Math.sin(p * Math.PI * 7)) * AMB_HOP, z0 + (z1 - z0) * e);
+          g.position.set(route.p.x, AMB_BASE_Y + Math.abs(Math.sin(p * Math.PI * 6)) * AMB_HOP * (0.65 + 0.35 * (1 - p)), route.p.z);
           g.rotation.y = ang;
-          g.rotation.z = Math.sin(p * Math.PI * 9) * 0.035 * (1 - p * 0.4);
+          g.rotation.z = Math.sin(p * Math.PI * 9) * 0.032 * (1 - p * 0.35);
+          if (routeRec.path.length < 520) {
+            routeRec.path.push({ x: +route.p.x.toFixed(3), y: +g.position.y.toFixed(3), z: +route.p.z.toFixed(3), u: +u.toFixed(4) });
+          }
         }, easeInOutCubic);
       }
       (async function () {
         try {
-          // 从医院出发（略微偏出格子中心，避免与棋子重合）
-          g.position.set(b.x + 0.25, AMB_BASE_Y, b.z + 0.25);
-          g.rotation.set(0, Math.atan2(-(a.z - b.z - 0.25), a.x - b.x - 0.25), 0);
-          // v18：进一步放慢（去程 1.45s + 接人 0.26s + 返程 1.75s ≈ 3.46s）
-          await drive(b.x + 0.25, b.z + 0.25, a.x, a.z, 1.45);
+          // 从医院所在格的环形主路起点出发，车头沿环路切线朝向前进方向
+          curve.getPointAt(uStart, route.p);
+          curve.getPointAt(wrap01(uStart + dir * 0.0018), route.q);
+          g.position.set(route.p.x, AMB_BASE_Y, route.p.z);
+          g.rotation.set(0, Math.atan2(-(route.q.z - route.p.z), route.q.x - route.p.x), 0);
+          if (routeRec.path.length < 520) {
+            routeRec.path.push({ x: +route.p.x.toFixed(3), y: +g.position.y.toFixed(3), z: +route.p.z.toFixed(3), u: +uStart.toFixed(4) });
+          }
+          // 沿环形主路去往受伤玩家所在格
+          if (dist > 0.02) await driveRing(uStart, span, dir, outDur);
+          else await tween(0.45, function () {}, null);
           // 接人：棋子暂时被抬上车
           var picked = false;
           if (tok && !tok.hidden) {
@@ -2085,14 +2161,17 @@ window.Scene3D = (function () {
             tok.group.visible = false;
             picked = true;
           }
-          await tween(0.26, function (e) { g.scale.setScalar(1 - 0.04 * Math.sin(e * Math.PI)); });
+          await tween(pickupDur, function (e) { g.scale.setScalar(1 - 0.04 * Math.sin(e * Math.PI)); });
           g.scale.setScalar(1);
-          await drive(a.x, a.z, b.x + 0.1, b.z + 0.1, 1.75);
+          // 沿环形主路原路返回医院
+          if (dist > 0.02) await driveRing(uTarget, span, -dir, backDur);
+          else await tween(0.7, function () {}, null);
           if (picked && tok) {
             tok.group.position.set(b.x, TILE_TOP - REST_SINK, b.z);
             tok.group.visible = true;
-            tok.group.rotation.set(0, 0, 0);
+            tok.jailed = false; tok.jailFloor = -1; tok.jailY = null;
             tok.tile = toTile;
+            tok.group.rotation.set(0, nextStepYaw(toTile), 0);
             tok.moving = false;
             recomputeRest();
             // 送达后小弹跳
@@ -2108,7 +2187,7 @@ window.Scene3D = (function () {
         } catch (e) {
           ambulanceState.active = false;
           g.visible = false;
-          if (tok && tok.hidden === false) { tok.group.visible = true; tok.moving = false; }
+          if (tok && tok.moving) { tok.group.visible = true; tok.moving = false; }
           resolve();
         }
       })();
@@ -3209,10 +3288,23 @@ window.Scene3D = (function () {
   }
 
   /* ---------------- 非行动玩家待机动作 ---------------- */
+  // 默认朝向：面朝棋盘下一步前进方向（从当前格指向下一格；笼中/无效格保持面向镜头）
+  function nextStepYaw(tileIdx) {
+    if (tileIdx == null || !C.BOARD || !C.BOARD.length) return 0;
+    var cur = C.BOARD[tileIdx], nxt = C.BOARD[(tileIdx + 1) % C.BOARD.length];
+    if (!cur || !nxt) return 0;
+    var dx = nxt.x - cur.x, dz = nxt.z - cur.z;
+    if (Math.abs(dx) + Math.abs(dz) < 1e-6) return 0;
+    return Math.atan2(dx, dz) - CAM_FACE_Y;
+  }
+  function defaultYawForToken(tok) {
+    if (!tok || tok.jailed || tok.tile == null) return 0;
+    return nextStepYaw(tok.tile);
+  }
   function resetIdlePose(tok, resetY) {
     if (!tok || !tok.group) return;
     var g = tok.group, m = g.userData.mascot;
-    g.rotation.set(0, 0, 0);
+    g.rotation.set(0, defaultYawForToken(tok), 0);
     if (resetY) g.position.y = (tok.jailed && tok.jailY != null) ? tok.jailY : (TILE_TOP - REST_SINK);
     if (m) {
       m.model.scale.set(1, 1, 1);
@@ -3254,7 +3346,8 @@ window.Scene3D = (function () {
       g.position.y = restY + s * 0.022;
       m.model.scale.set(1, 1, 1);
     } else if (tok.idleType === 'look') {
-      g.rotation.y = Math.sin(p * Math.PI) * 0.95 * dir;
+      var baseLookYaw = defaultYawForToken(tok);
+      g.rotation.y = baseLookYaw + Math.sin(p * Math.PI) * 0.62 * dir * 0.55;
       g.position.y = restY + s * 0.025;
     } else if (tok.idleType === 'leaf') {
       var wig = Math.sin(p * Math.PI * 4);
@@ -3460,16 +3553,19 @@ window.Scene3D = (function () {
       if (window.AUDIO) window.AUDIO.sfx('step');
       await sleep(42 * motionTimeScale);
     }
-    // v24：落地后平滑转回面向镜头，避免瞬间扭头
-    var backYaw = normAngle(g.rotation.y);
-    if (Math.abs(backYaw) > 0.02) {
+    // 落地后平滑转向「下一格前进方向」，作为默认待机朝向
+    var endYaw = nextStepYaw(tok.tile);
+    var turnDelta = normAngle(endYaw - g.rotation.y);
+    if (Math.abs(turnDelta) > 0.012) {
+      var turnFrom = g.rotation.y;
       await tween(0.22 * motionTimeScale, function (p) {
-        g.rotation.y = backYaw * (1 - easeInOutQuad(p));
+        g.rotation.y = turnFrom + turnDelta * easeInOutQuad(p);
       });
     }
-    g.rotation.y = 0;
+    g.rotation.y = endYaw;
     g.position.y = restY;
     lastMoveRec.finalYaw = +g.rotation.y.toFixed(4);
+    lastMoveRec.defaultYaw = +endYaw.toFixed(4);
     lastMoveRec.finalY = +g.position.y.toFixed(4);
     lastMoveRec.finishedAt = performance.now() - lastMoveRec.startedAt;
     tok.moving = false;
@@ -3871,6 +3967,11 @@ window.Scene3D = (function () {
   function loop(now) {
     requestAnimationFrame(loop);
     if (!renderer) return;
+    // 大厅首页由独立 3D 登录小镇接管画面：主棋盘场景暂停渲染，进入对局后再恢复
+    if (document.body && document.body.classList.contains('mode-lobby')) {
+      loopLastNow = now;
+      return;
+    }
     var rawDt = loopLastNow ? (now - loopLastNow) / 1000 : 0.016;
     if (!(rawDt > 0)) rawDt = 0.016;
     var dt = Math.min(0.4, Math.max(0.001, rawDt));
@@ -4022,7 +4123,8 @@ window.Scene3D = (function () {
           if (tk.group.rotation.y) tk.group.rotation.y = 0;
         } else {
           tk.group.position.y = restY + Math.abs(Math.sin(t * 2.6)) * 0.06;
-          if (tk.group.rotation.y) tk.group.rotation.y = 0;
+          var activeBaseYaw = defaultYawForToken(tk);
+          if (Math.abs(tk.group.rotation.y - activeBaseYaw) > 0.002) tk.group.rotation.y = activeBaseYaw;
         }
       }
       if (activeRing) {
@@ -4581,6 +4683,7 @@ window.Scene3D = (function () {
       return { active: explosionFx.length, last: explosionRec ? JSON.parse(JSON.stringify(explosionRec)) : null };
     },
     getAmbulanceDebug: function () {
+      var rr = ambulanceState.routeRec || null;
       return {
         active: !!ambulanceState.active,
         visible: !!(ambulance && ambulance.visible),
@@ -4588,9 +4691,22 @@ window.Scene3D = (function () {
         y: ambulance ? +ambulance.position.y.toFixed(3) : 0,
         z: ambulance ? +ambulance.position.z.toFixed(3) : 0,
         baseY: +AMB_BASE_Y.toFixed(3), hop: AMB_HOP, tileTop: TILE_TOP,
-        wheelBottomLocal: 0, outDur: 1.45, pickupDur: 0.26, backDur: 1.75, totalDur: 3.46
+        wheelBottomLocal: 0,
+        outDur: rr ? rr.outDur : 1.45, pickupDur: rr ? rr.pickupDur : 0.26, backDur: rr ? rr.backDur : 1.75,
+        totalDur: rr ? rr.totalDur : 3.46,
+        route: rr ? rr.route : 'idle', routeRec: rr
       };
     },
+    getFacingDebug: function () {
+      return tokens.map(function (tk, i) {
+        return {
+          idx: i, tile: tk.tile, jailed: !!tk.jailed, idleType: tk.idleType || null,
+          yaw: tk.group ? +tk.group.rotation.y.toFixed(4) : 0,
+          defaultYaw: tk.tile != null ? +nextStepYaw(tk.tile).toFixed(4) : 0
+        };
+      });
+    },
+    getTokenTileYaw: function (tileIdx) { return +nextStepYaw(tileIdx).toFixed(4); },
     getCameraDebug: function () {
       return {
         az: +viewAz.toFixed(5), azDeg: +(viewAz * 180 / Math.PI).toFixed(2),

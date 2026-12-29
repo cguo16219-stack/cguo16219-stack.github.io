@@ -3,12 +3,23 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover">
-  <title>大富翁 3D · 立体小镇</title>
+  <meta name="theme-color" content="#f6ead6">
+  <meta name="description" content="骰号玩家：小镇大富翁 —— 3D 小镇大富翁桌面游戏">
+  <title>骰号玩家：小镇大富翁</title>
   <link rel="stylesheet" href="https://miaoda.feishu.cn/fonts/css2?family=ZCOOL+KuaiLe&family=Noto+Sans+SC:wght@400;500;700;900&family=Noto+Serif+SC:wght@700;900&display=swap">
   <link rel="stylesheet" href="css/style.css">
+  <link rel="stylesheet" href="css/login.css">
+  <link rel="stylesheet" href="css/login-home.css">
   <link rel="stylesheet" href="css/emoji-sheets.css">
 </head>
 <body class="mode-lobby">
+
+<!-- 登录界面 3D 小镇场景（仅大厅首页显示） -->
+<div id="login-scene" aria-hidden="true">
+  <canvas id="login-town-canvas"></canvas>
+  <div class="atmosphere"></div>
+  <canvas id="login-sparkle-canvas"></canvas>
+</div>
 
 <!-- 3D 舞台 -->
 <div id="stage">
@@ -26,96 +37,99 @@
 
 <!-- 大厅 -->
 <div id="lobby">
-  <!-- 首页 -->
+  <!-- 首页：3D 山谷小镇封面 + 功能坞（原首页功能全部保留） -->
   <section id="screen-home" class="screen active">
-    <div class="home-ambient" aria-hidden="true"><i></i><i></i><i></i><i></i><i></i><i></i></div>
-    <div class="home-card">
-      <div class="card-frame" aria-hidden="true"></div>
-      <div class="home-crest" aria-hidden="true">
-        <svg viewBox="0 0 160 160" role="presentation">
-          <defs>
-            <linearGradient id="cGold" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stop-color="#fff0bb"></stop>
-              <stop offset="0.45" stop-color="#ffc53d"></stop>
-              <stop offset="1" stop-color="#c4870d"></stop>
-            </linearGradient>
-            <radialGradient id="cEnamel" cx="0.36" cy="0.26" r="0.88">
-              <stop offset="0" stop-color="#43d2bf"></stop>
-              <stop offset="0.52" stop-color="#199e8e"></stop>
-              <stop offset="1" stop-color="#0a5f57"></stop>
-            </radialGradient>
-            <linearGradient id="dTop" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0" stop-color="#fffdf6"></stop>
-              <stop offset="1" stop-color="#f2e4c8"></stop>
-            </linearGradient>
-            <linearGradient id="dLeft" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#ecdcba"></stop>
-              <stop offset="1" stop-color="#d8c299"></stop>
-            </linearGradient>
-            <linearGradient id="dRight" x1="0" y1="0" x2="0" y2="1">
-              <stop offset="0" stop-color="#e0c9a0"></stop>
-              <stop offset="1" stop-color="#c4a675"></stop>
-            </linearGradient>
-          </defs>
-          <circle cx="80" cy="80" r="75" fill="url(#cGold)" stroke="#8a5d0c" stroke-width="1.6"></circle>
-          <circle cx="80" cy="80" r="67" fill="#0b4f48"></circle>
-          <circle cx="80" cy="80" r="64.5" fill="url(#cEnamel)" stroke="#ffe9a6" stroke-opacity="0.5" stroke-width="1.3"></circle>
-          <circle cx="80" cy="80" r="57" fill="none" stroke="#ffe9a6" stroke-opacity="0.32" stroke-width="1" stroke-dasharray="1.5 5"></circle>
-          <ellipse cx="60" cy="38" rx="38" ry="13" fill="#ffffff" opacity="0.13" transform="rotate(-24 60 38)"></ellipse>
-          <!-- 后面那枚骰子 -->
-          ﻿<!-- dieB -->
-          <g transform="translate(103.0 72.5) rotate(9)">
-          <ellipse cx="2" cy="37.3" rx="21.1" ry="6.2" fill="#053a34" opacity="0.35"/>
-          <polygon points="0,11.26 19.50,0 19.50,22.00 0,33.26" fill="url(#dRight)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
-          <polygon points="-19.50,0 0,11.26 0,33.26 -19.50,22.00" fill="url(#dLeft)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
-          <polygon points="0,-11.26 19.50,0 0,11.26 -19.50,0" fill="url(#dTop)" stroke="#ffffff" stroke-opacity="0.85" stroke-width="0.9"/>
-          <ellipse cx="0.00" cy="5.85" rx="2.21" ry="1.73" fill="#27453f"/>
-          <ellipse cx="0.00" cy="0.00" rx="2.21" ry="1.73" fill="#27453f"/>
-          <ellipse cx="0.00" cy="-5.85" rx="2.21" ry="1.73" fill="#27453f"/>
-          <ellipse cx="-14.43" cy="9.09" rx="1.94" ry="2.25" fill="#27453f"/>
-          <ellipse cx="-5.07" cy="24.17" rx="1.94" ry="2.25" fill="#27453f"/>
-          <ellipse cx="4.88" cy="13.72" rx="1.59" ry="1.85" fill="#27453f"/>
-          <ellipse cx="14.62" cy="8.09" rx="1.59" ry="1.85" fill="#27453f"/>
-          <ellipse cx="4.88" cy="25.16" rx="1.59" ry="1.85" fill="#27453f"/>
-          <ellipse cx="14.62" cy="19.53" rx="1.59" ry="1.85" fill="#27453f"/>
-          </g>
-          <!-- 前面那枚骰子 -->
-          <!-- dieA -->
-          <g transform="translate(61.0 76.0) rotate(-10)">
-          <ellipse cx="2" cy="43.3" rx="24.8" ry="7.3" fill="#053a34" opacity="0.35"/>
-          <polygon points="0,13.28 23.00,0 23.00,26.00 0,39.28" fill="url(#dRight)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
-          <polygon points="-23.00,0 0,13.28 0,39.28 -23.00,26.00" fill="url(#dLeft)" stroke="#8f7448" stroke-opacity="0.35" stroke-width="0.7"/>
-          <polygon points="0,-13.28 23.00,0 0,13.28 -23.00,0" fill="url(#dTop)" stroke="#ffffff" stroke-opacity="0.85" stroke-width="0.9"/>
-          <ellipse cx="11.96" cy="0.00" rx="2.58" ry="2.02" fill="#27453f"/>
-          <ellipse cx="0.00" cy="-6.91" rx="2.58" ry="2.02" fill="#27453f"/>
-          <ellipse cx="-11.96" cy="0.00" rx="2.58" ry="2.02" fill="#27453f"/>
-          <ellipse cx="0.00" cy="6.91" rx="2.58" ry="2.02" fill="#27453f"/>
-          <ellipse cx="0.00" cy="0.00" rx="2.58" ry="2.02" fill="#27453f"/>
-          <ellipse cx="-16.79" cy="10.61" rx="2.28" ry="2.65" fill="#27453f"/>
-          <ellipse cx="-11.50" cy="19.64" rx="2.28" ry="2.65" fill="#27453f"/>
-          <ellipse cx="-6.21" cy="28.67" rx="2.28" ry="2.65" fill="#27453f"/>
-          <ellipse cx="6.44" cy="17.36" rx="2.28" ry="2.65" fill="#27453f"/>
-          <ellipse cx="16.56" cy="22.44" rx="2.28" ry="2.65" fill="#27453f"/>
-          </g>
-                    <!-- 金色星芒 -->
-          <path class="crest-star s1" d="M33 33 l2.1 5.7 5.7 2.1 -5.7 2.1 -2.1 5.7 -2.1 -5.7 -5.7 -2.1 5.7 -2.1 z" fill="#ffe9a6" opacity="0.92"></path>
-          <path class="crest-star s2" d="M129 47 l1.5 4.1 4.1 1.5 -4.1 1.5 -1.5 4.1 -1.5 -4.1 -4.1 -1.5 4.1 -1.5 z" fill="#ffe9a6" opacity="0.78"></path>
-          <path class="crest-star s3" d="M26.5 98 l1.3 3.5 3.5 1.3 -3.5 1.3 -1.3 3.5 -1.3 -3.5 -3.5 -1.3 3.5 -1.3 z" fill="#ffe9a6" opacity="0.62"></path>
-          <path class="crest-star s4" d="M134.5 102 l1.9 5 5 1.9 -5 1.9 -1.9 5 -1.9 -5 -5 -1.9 5 -1.9 z" fill="#ffe9a6" opacity="0.86"></path>
-        </svg>
+  <div class="title-layer">
+    <div class="title-anchor">
+      <div class="title-stage">
+        <div class="title-main" role="heading" aria-level="1" aria-label="骰号玩家：小镇大富翁">
+
+          <!-- 装饰金星 -->
+          <i class="title-star star-one" aria-hidden="true"></i>
+          <i class="title-star star-two" aria-hidden="true"></i>
+          <i class="title-star star-three" aria-hidden="true"></i>
+          <i class="title-star star-four" aria-hidden="true"></i>
+          <i class="title-star star-five" aria-hidden="true"></i>
+
+          <!-- 左上红色小骰子 -->
+          <div class="satellite sat-red" data-die="red" aria-hidden="true">
+            <div class="die-scene die-red">
+              <div class="die-cube">
+                <div class="die-core"><span class="c1"></span><span class="c2"></span><span class="c3"></span><span class="c4"></span><span class="c5"></span><span class="c6"></span></div>
+                <div class="die-face die-front"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-c"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-back"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-right"><i class="pip p-tl"></i><i class="pip p-c"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-left"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-top"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-c"></i></div>
+                <div class="die-face die-bottom"><i class="pip p-c"></i></div>
+              </div>
+            </div>
+          </div>
+
+          <!-- 白色大骰子 + 首字「骰」 -->
+          <div class="die-lockup" data-die="hero" aria-hidden="true">
+            <span class="die-contact-shadow"></span>
+            <div class="die-scene die-white die-hero hero-scene">
+              <div class="die-cube hero-cube">
+                <div class="die-core"><span class="c1"></span><span class="c2"></span><span class="c3"></span><span class="c4"></span><span class="c5"></span><span class="c6"></span></div>
+                <div class="die-face die-front">
+                  <span class="hero-glyph">骰</span>
+                  <span class="die-sheen"></span>
+                </div>
+                <div class="die-face die-back"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-ml"></i><i class="pip p-mr"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-right"><i class="pip p-tl"></i><i class="pip p-c"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-left"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-top"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-c"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-bottom"><i class="pip p-tl"></i><i class="pip p-br"></i></div>
+              </div>
+            </div>
+          </div>
+
+          <span class="title-word" data-text="号玩家：小镇大富翁">
+            <span class="title-text-layer layer-gold" aria-hidden="true">号玩家：小镇大富翁</span>
+            <span class="title-text-layer layer-cream" aria-hidden="true">号玩家：小镇大富翁</span>
+            <span class="title-text-layer layer-fill">号玩家：小镇大富翁</span>
+          </span>
+
+          <!-- 右上白色小骰子 -->
+          <div class="satellite sat-white" data-die="white" aria-hidden="true">
+            <div class="die-scene die-white">
+              <div class="die-cube">
+                <div class="die-core"><span class="c1"></span><span class="c2"></span><span class="c3"></span><span class="c4"></span><span class="c5"></span><span class="c6"></span></div>
+                <div class="die-face die-front"><i class="pip p-tl"></i><i class="pip p-c"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-back"><i class="pip p-tl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-right"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-left"><i class="pip p-c"></i></div>
+                <div class="die-face die-top"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-c"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+                <div class="die-face die-bottom"><i class="pip p-tl"></i><i class="pip p-tr"></i><i class="pip p-ml"></i><i class="pip p-mr"></i><i class="pip p-bl"></i><i class="pip p-br"></i></div>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 英文副标题 + 金色装饰线 -->
+        <div class="subtitle-row">
+          <span class="gold-rule gold-rule--left" aria-hidden="true"></span>
+          <span class="gold-diamond" aria-hidden="true"></span>
+          <p class="subtitle">Dice Player One: Small Town Fortune</p>
+          <span class="gold-diamond" aria-hidden="true"></span>
+          <span class="gold-rule gold-rule--right" aria-hidden="true"></span>
+        </div>
+        <div class="subtitle-underline" aria-hidden="true"><span></span></div>
       </div>
-      <div class="logo-badge">单机热座 · 联机房间 · 6 位房间码</div>
-      <h1 class="game-title">大富翁<span class="title-tag">3D</span></h1>
-      <div class="game-sub"><i class="sub-line"></i><span>立体小镇 · 真心话大冒险版</span><i class="sub-line"></i></div>
-      <p class="game-desc">掷骰子、买城市，建旅馆、科研所和餐馆。<br>输了就要接受真心话或大冒险，别耍赖。</p>
-      <div class="home-actions">
+    </div>
+  </div>
+    <div class="journey-tag" aria-hidden="true"><i></i><span>AUTO JOURNEY · 小镇大富翁</span></div>
+
+    <div class="home-dock">
+      <div class="home-dock-main">
         <div class="cta-wrap">
           <span class="cta-halo" aria-hidden="true"></span>
-          <button class="btn btn-primary btn-xl btn-cta" id="btn-new-game">
-            <svg class="cta-flag" viewBox="0 0 24 24" aria-hidden="true"><path d="M6.2 3.6v17" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"></path><path d="M8 4.9h11.2l-3.1 4.1 3.1 4.1H8z" fill="currentColor"></path></svg>单机游戏
+          <button class="btn btn-primary btn-cta" id="btn-new-game">
+            开始游戏
           </button>
         </div>
-        <div class="home-mode-row">
+        <div class="home-side-actions">
           <button class="btn btn-online btn-create-room" id="btn-create-room">
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 5v14M5 12h14"></path></svg>创建房间
           </button>
@@ -123,21 +137,21 @@
             <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1.2 1.2"></path><path d="M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1.2-1.2"></path></svg>加入房间
           </button>
         </div>
-        <p class="home-mode-note">创建房间会生成 6 位数字房间码，好友输入房间码即可加入同一局</p>
-        <button class="btn btn-ghost btn-xl hidden" id="btn-continue-game">继续上一局</button>
       </div>
-      <div class="home-links">
+      <div class="home-dock-links">
         <button class="home-chip" id="btn-home-rules">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 6a2.5 2.5 0 0 1 2.5-2.5H19.5V18H6.5A2.5 2.5 0 0 0 4 20.5z"></path><path d="M4 20.5A2.5 2.5 0 0 1 6.5 18H19.5v3H6.5"></path><path d="M8.6 7.6h6.8M8.6 11.2h4.6"></path></svg>查看规则
         </button>
         <button class="home-chip" id="btn-home-audio">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 9.5v5h3.4L12 18.4V5.6L7.4 9.5z"></path><path d="M15.4 9.2a4 4 0 0 1 0 5.6"></path><path d="M18 6.6a7.6 7.6 0 0 1 0 10.8"></path></svg>设置与音效
         </button>
+        <button class="btn btn-ghost hidden" id="btn-continue-game">继续上一局</button>
+        <div class="home-music pending" id="home-music">
+          <span class="hm-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
+          <span class="hm-text" id="home-music-text">轻触屏幕 · 开启背景音乐</span>
+        </div>
       </div>
-      <div class="home-music pending" id="home-music">
-        <span class="hm-bars" aria-hidden="true"><i></i><i></i><i></i><i></i></span>
-        <span class="hm-text" id="home-music-text">轻触屏幕 · 开启背景音乐</span>
-      </div>
+      <p class="home-mode-note">创建房间会生成 6 位数字房间码，好友输入房间码即可加入同一局</p>
     </div>
   </section>
 
@@ -240,10 +254,35 @@
   </section>
 </div>
 
+<!-- 登录小镇加载层（首帧渲染后自动淡出） -->
+<div class="loader" id="login-loader" role="status" aria-live="polite">
+  <div class="loader-inner">
+    <div class="loader-die"><span>骰</span></div>
+    <p class="loader-title">骰号玩家 · 小镇大富翁</p>
+    <p class="loader-sub">SMALL TOWN FORTUNE</p>
+    <div class="loader-dots" aria-hidden="true"><i></i><i></i><i></i></div>
+  </div>
+  <div class="loader-error" id="login-loader-error">
+    <strong>小镇的风景暂时没有加载出来</strong>
+    请刷新页面重试；如果仍然无法显示，请在浏览器设置中开启硬件加速后重新打开。<br>
+  </div>
+</div>
+<div id="login-debug-hud" hidden></div>
+
+<!-- 大厅与对局之间的过场衔接层 -->
+<div id="scene-transition" class="scene-transition" aria-hidden="true">
+  <div class="st-inner">
+    <div class="st-die"><span>骰</span></div>
+    <div class="st-title">骰号玩家 · 小镇大富翁</div>
+    <div class="st-caption" id="scene-transition-caption">正在进入小镇对局</div>
+    <div class="st-bar" aria-hidden="true"><i></i></div>
+  </div>
+</div>
+
 <!-- 对局 HUD -->
 <div id="hud" class="hidden">
   <header id="topbar">
-    <div class="brand-mini">大富翁<span>3D</span></div>
+    <div class="brand-mini">骰号玩家<span>小镇大富翁</span></div>
     <div class="top-center">
       <div class="turn-chip"><span class="turn-dot" id="turn-dot"></span><span id="turn-text">轮到 玩家1</span></div>
       <div class="round-chip">第 <b id="round-num">1</b> 轮</div>
@@ -317,6 +356,7 @@
 <script src="js/audio.js"></script>
 <script src="js/config.js"></script>
 <script src="js/scene3d.js"></script>
+<script src="js/login3d.js"></script>
 <script src="lib/peerjs.min.js"></script>
 <script src="js/online.js"></script>
 <script src="js/game.js"></script>
