@@ -2208,13 +2208,14 @@ window.Scene3D = (function () {
       return { x: rect.left + (_anchorV.x * 0.5 + 0.5) * rect.width, y: rect.top + (-_anchorV.y * 0.5 + 0.5) * rect.height, z: _anchorV.z };
     }
     var foot = proj(g.position.x, g.position.y, g.position.z);
-    var top = proj(g.position.x, g.position.y + 1.02, g.position.z);
+    var top = proj(g.position.x, g.position.y + TOKEN_MODEL_H, g.position.z);
     if (foot.z > 1 || top.z > 1) return null;
     var hPx = Math.abs(foot.y - top.y);
     if (hPx < 4) return null;
     var size = Math.min(210, Math.max(64, hPx * 2.5));
     return {
-      x: foot.x + hPx * 0.34,
+      // 芽帽小怪斗笠更宽：气泡锚点略向右移，落在角色右上角帽檐之外
+      x: foot.x + hPx * 0.40,
       y: top.y,
       size: size,
       visible: true
@@ -2961,278 +2962,442 @@ window.Scene3D = (function () {
     tm.inner.add(g);
   }
 
-  /* ---------------- tokens ---------------- */
-  /* 玩家专属小人：戴草帽、帽顶绿芽、闭眼腮红、嘴叼青草的圆润方体软胶小生物
-     模型本地朝向 +z，外层绕 Y 旋转 CAM_FACE_Y 面向相机（跟随 CAM_AZ）；
-     身体主色跟随玩家配色，草帽 / 嫩芽 / 腮红 / 青草为固定配色，统一软胶（哑光微光泽）材质 */
-  function _sq(n, p) { return (n < 0 ? -1 : 1) * Math.pow(Math.abs(n), p); }
+/* ---------------- tokens ---------------- */
+  /* v33：玩家角色替换为「芽帽小怪」建模（按《芽帽小怪-3D复刻》文件的比例与配色重建）
+     · 圆润软胶身体（背后双瓣与中缝）/ 嫩芽斗笠（圆顶帽盖 + 12 道伞骨裙面 + 卷边帽檐 + 帽底）
+     · 帽顶弯茎嫩芽与肥厚叶片 / 闭眼横条 / 粉色腮红 / 嘴叼四股青草
+     · 模型本地朝向 +z，外层绕 Y 旋转 CAM_FACE_Y 面向镜头；身体 / 手臂 / 腿沿用玩家专属配色
+     · 原有待机动作、点击互动、移动跳跃、入狱笼位与创建角色预览全部兼容 */
+  var TOKEN_MODEL_SCALE = 0.27;
+  var TOKEN_MODEL_H = 2.98 * TOKEN_MODEL_SCALE; // 约 0.805：含帽顶叶片包络最高点（表情气泡 / 行动箭头 / 笼内间隙共用）
+  var TOKEN_FOOT_R = 0.385;                     // 角色占地半径（含斗笠檐口的水平碰撞半径）
+  var _mascotGeoCache = null;
+  var _mascotMatCache = null;
 
-  // 超椭球（|x/a|^e + |y/b|^e + |z/c|^e = 1）：圆润方体，底面略宽、顶端略收
-  function makeSoftBodyGeo(w, h, d, e, taper) {
-    var geo = new THREE.SphereGeometry(1, 64, 44);
-    var pos = geo.attributes.position;
-    var nrm = geo.attributes.normal;
-    var f = 2 / e;
-    for (var i = 0; i < pos.count; i++) {
-      var x = pos.getX(i), y = pos.getY(i), z = pos.getZ(i);
-      var L = Math.sqrt(x * x + y * y + z * z) || 1;
-      x /= L; y /= L; z /= L;
-      var eta = Math.asin(Math.max(-1, Math.min(1, y)));
-      var om = Math.atan2(z, x);
-      var cy = Math.cos(eta), cw = Math.cos(om), sw = Math.sin(om);
-      var nx = _sq(cw, f) * _sq(cy, f);
-      var ny = _sq(Math.sin(eta), f);
-      var nz = _sq(sw, f) * _sq(cy, f);
-      var s = 1 + (taper || 0) * (0.5 - (ny + 1) * 0.5);
-      pos.setXYZ(i, nx * w * 0.5 * s, ny * h * 0.5, nz * d * 0.5 * s);
-      // 解析法线（超椭球梯度）：接缝与极点处也连续光滑
-      var gx = _sq(nx, e - 1) / (w * 0.5 * s);
-      var gy = _sq(ny, e - 1) / (h * 0.5);
-      var gz = _sq(nz, e - 1) / (d * 0.5 * s);
-      var gl = Math.sqrt(gx * gx + gy * gy + gz * gz) || 1;
-      nrm.setXYZ(i, gx / gl, gy / gl, gz / gl);
+  function _mascotClamp(v, lo, hi) { return Math.min(hi, Math.max(lo, v)); }
+  function _mascotLerp(a, b, t) { return a + (b - a) * t; }
+  function _mascotSmooth(t) { t = _mascotClamp(t, 0, 1); return t * t * (3 - 2 * t); }
+  function _mascotSstep(a, b, x) { return _mascotSmooth((x - a) / (b - a)); }
+  function _mascotSignPow(x, p) { return (x < 0 ? -1 : 1) * Math.pow(Math.abs(x), p); }
+
+  // 参数网格：rows = nu + 1，cols = nv（v 方向首尾相接，避免接缝法线断裂）
+  function _mascotGrid(nu, nv, fn) {
+    var count = (nu + 1) * nv;
+    var pos = new Float32Array(count * 3);
+    var uv = new Float32Array(count * 2);
+    var p = new THREE.Vector3();
+    for (var i = 0; i <= nu; i++) {
+      for (var j = 0; j < nv; j++) {
+        fn(i / nu, j / nv, p);
+        var k = i * nv + j;
+        pos[k * 3] = p.x; pos[k * 3 + 1] = p.y; pos[k * 3 + 2] = p.z;
+        uv[k * 2] = i / nu; uv[k * 2 + 1] = j / nv;
+      }
     }
-    pos.needsUpdate = true;
-    nrm.needsUpdate = true;
-    geo.computeBoundingSphere();
+    var idx = [];
+    for (var r = 0; r < nu; r++) {
+      for (var c = 0; c < nv; c++) {
+        var a = r * nv + c;
+        var b = r * nv + ((c + 1) % nv);
+        var c2 = (r + 1) * nv + c;
+        var d = (r + 1) * nv + ((c + 1) % nv);
+        idx.push(a, c2, b, b, c2, d);
+      }
+    }
+    var geo = new THREE.BufferGeometry();
+    geo.setIndex(idx);
+    geo.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+    geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+    geo.computeVertexNormals();
     return geo;
   }
 
-  /* 小人专用程序化细节贴图（软胶微粒凹凸 / 草帽编织纹），全局只生成一次并被所有小人复用 */
-  var _mascotTex = null;
-  function mascotTextures() {
-    if (_mascotTex) return _mascotTex;
-    function mkCv(w, h) { var c = document.createElement('canvas'); c.width = w; c.height = h; return c; }
-    // 1) 软胶 / 黏土细腻微粒（只做凹凸，压掉塑料般的光滑感）
-    var grain = mkCv(96, 96), gctx = grain.getContext('2d');
-    var gimg = gctx.createImageData(96, 96), gd = gimg.data, seed = 20261228;
-    function rnd() { seed = (seed * 1664525 + 1013904223) >>> 0; return seed / 4294967296; }
-    for (var gi = 0; gi < 96 * 96; gi++) {
-      var gv = 128 + Math.round((rnd() - 0.5) * 32);
-      gd[gi * 4] = gv; gd[gi * 4 + 1] = gv; gd[gi * 4 + 2] = gv; gd[gi * 4 + 3] = 255;
+  // 对凸形 / 轴对称网格自动检查法线朝向，朝内则翻转绕序
+  function _mascotFlipIfInward(geo, cx, cy, cz) {
+    var pos = geo.attributes.position, nor = geo.attributes.normal;
+    var dot = 0, step = Math.max(1, Math.floor(pos.count / 40));
+    for (var i = Math.floor(pos.count * 0.3); i < pos.count; i += step) {
+      dot += (pos.getX(i) - cx) * nor.getX(i) + (pos.getY(i) - cy) * nor.getY(i) + (pos.getZ(i) - cz) * nor.getZ(i);
     }
-    gctx.putImageData(gimg, 0, 0);
-    var grainBump = new THREE.CanvasTexture(grain);
-    grainBump.wrapS = grainBump.wrapT = THREE.RepeatWrapping;
-    grainBump.repeat.set(3, 3);
-    // 2) 草帽编织纹：一圈圈草编条纹 + 错位梭纹，用作颜色叠加与凹凸
-    var straw = mkCv(256, 256), sctx = straw.getContext('2d');
-    sctx.fillStyle = '#ebebeb'; sctx.fillRect(0, 0, 256, 256);
-    var rows = 10, rh = 256 / rows;
-    for (var r = 0; r < rows; r++) {
-      sctx.fillStyle = (r % 2 === 0) ? '#f7f7f7' : '#dedede';
-      sctx.fillRect(0, r * rh, 256, rh);
-      sctx.fillStyle = 'rgba(115,115,115,0.32)';
-      sctx.fillRect(0, r * rh + 1, 256, 2.2);
-      var cols = 8, cw = 256 / cols;
-      for (var k = 0; k < cols; k++) {
-        var ox = (r % 2 ? cw / 2 : 0);
-        sctx.fillStyle = ((k + r) % 2 === 0) ? 'rgba(255,255,255,0.40)' : 'rgba(150,150,150,0.20)';
-        sctx.beginPath();
-        sctx.ellipse((k * cw + ox + cw / 2) % 256, r * rh + rh / 2, cw * 0.36, rh * 0.30, 0, 0, Math.PI * 2);
-        sctx.fill();
-        sctx.strokeStyle = 'rgba(102,102,102,0.26)'; sctx.lineWidth = 1.6;
-        sctx.beginPath();
-        sctx.moveTo((k * cw + ox) % 256, r * rh + 2.5);
-        sctx.lineTo((k * cw + ox) % 256, r * rh + rh - 2.5);
-        sctx.stroke();
+    if (dot < 0) {
+      var arr = geo.index.array;
+      for (var k = 0; k < arr.length; k += 3) {
+        var tmp = arr[k + 1]; arr[k + 1] = arr[k + 2]; arr[k + 2] = tmp;
       }
+      geo.index.needsUpdate = true;
+      geo.computeVertexNormals();
     }
-    var strawMap = new THREE.CanvasTexture(straw);
-    strawMap.wrapS = strawMap.wrapT = THREE.RepeatWrapping;
-    strawMap.repeat.set(2, 2);
-    strawMap.encoding = THREE.sRGBEncoding;
-    strawMap.anisotropy = maxAniso;
-    _mascotTex = { grainBump: grainBump, strawMap: strawMap };
-    return _mascotTex;
+    return geo;
+  }
+
+  // 旋转体：[r, y] 折线绕 Y 轴生成
+  function _mascotRevolve(profile, segs, axisY) {
+    var n = profile.length - 1;
+    return _mascotFlipIfInward(_mascotGrid(n, segs, function (t01, a01, p) {
+      var fi = t01 * n;
+      var i0 = Math.min(n - 1, Math.floor(fi));
+      var f = fi - i0;
+      var r = _mascotLerp(profile[i0][0], profile[i0 + 1][0], f);
+      var y = _mascotLerp(profile[i0][1], profile[i0 + 1][1], f);
+      var a = a01 * Math.PI * 2;
+      p.set(Math.sin(a) * r, y, Math.cos(a) * r);
+    }), 0, axisY, 0);
+  }
+
+  function _mascotMesh(geo, mat, name) {
+    var m = new THREE.Mesh(geo, mat);
+    m.name = name;
+    m.castShadow = true;
+    m.receiveShadow = true;
+    return m;
+  }
+
+  function _mascotShare(o) { o.userData.shared = true; return o; }
+
+  /* 身体：超椭球软胶方块 + 背面屁股两瓣与中缝形变（宽 2.00 × 高 1.50 × 深 1.60） */
+  var MASCOT_BODY = { a: 1.0, b: 0.75, c: 0.80, e1: 0.42, e2: 0.44, cy: 1.02 };
+
+  function _mascotBodyPoint(u01, v01, p) {
+    var B = MASCOT_BODY;
+    var lat = (u01 - 0.5) * Math.PI;
+    var lon = v01 * Math.PI * 2;
+    var cu = Math.cos(lat), su = Math.sin(lat);
+    var x = B.a * _mascotSignPow(cu, B.e1) * _mascotSignPow(Math.sin(lon), B.e2);
+    var y = B.b * _mascotSignPow(su, B.e1);
+    var z = B.c * _mascotSignPow(cu, B.e1) * _mascotSignPow(Math.cos(lon), B.e2);
+    var wb = _mascotSstep(0.10, 0.60, -z);
+    if (wb > 0.0001) {
+      var cheekL = Math.exp(-Math.pow((x + 0.29) / 0.26, 2) - Math.pow((y + 0.28) / 0.42, 2));
+      var cheekR = Math.exp(-Math.pow((x - 0.29) / 0.26, 2) - Math.pow((y + 0.28) / 0.42, 2));
+      var crease = Math.exp(-Math.pow(x / 0.058, 2) - Math.pow((y + 0.28) / 0.42, 2));
+      z -= wb * (0.17 * (cheekL + cheekR) - 0.145 * crease);
+    }
+    p.set(x, y, z);
+    return p;
+  }
+
+  // 正脸表面高度与法线（用于把眼睛、腮红、草茎贴合在脸面上）
+  function _mascotBodyFrontZ(x, y) {
+    var B = MASCOT_BODY;
+    var nx = _mascotClamp(Math.abs(x) / B.a, 0, 0.9999);
+    var ny = _mascotClamp(Math.abs(y - B.cy) / B.b, 0, 0.9999);
+    var Y = Math.pow(ny, 2 / B.e1);
+    var X = Math.pow(nx, 2 / B.e2);
+    var top = Math.pow(Math.max(0, 1 - Y), B.e1 / B.e2);
+    var Z = top - X;
+    if (Z <= 0.0002) return 0.002;
+    return B.c * Math.pow(Z, B.e2 / 2);
+  }
+  function _mascotBodyFrontNormal(x, y) {
+    var h = 0.004;
+    var zx = (_mascotBodyFrontZ(x + h, y) - _mascotBodyFrontZ(x - h, y)) / (2 * h);
+    var zy = (_mascotBodyFrontZ(x, y + h) - _mascotBodyFrontZ(x, y - h)) / (2 * h);
+    return new THREE.Vector3(-zx, -zy, 1).normalize();
+  }
+  function _mascotSurfaceSpot(x, y, lift) {
+    var n = _mascotBodyFrontNormal(x, y);
+    var pos = new THREE.Vector3(x, y, _mascotBodyFrontZ(x, y)).addScaledVector(n, lift);
+    return { pos: pos, n: n };
+  }
+
+  /* 斗笠：圆顶帽盖 + 十二道伞骨裙面 + 卷边帽檐 + 深色帽底 */
+  var MASCOT_HAT = { ribCount: 12 };
+
+  function _mascotHatSkirtBase(t) {
+    if (t <= 0.90) {
+      var k = t / 0.90;
+      return [_mascotLerp(0.685, 1.215, k), _mascotLerp(2.085, 1.775, k)];
+    }
+    var s = _mascotSmooth((t - 0.90) / 0.10);
+    return [_mascotLerp(1.215, 1.300, s), _mascotLerp(1.775, 1.700, s) + 0.018 * Math.sin(s * Math.PI)];
+  }
+
+  /* 嫩芽：弯茎 + 肥厚叶片（朝角色右前方伸出，即正面视图的左上） */
+  function _mascotStemCurve() {
+    return new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0.000, 2.360, 0),
+      new THREE.Vector3(-0.004, 2.460, 0),
+      new THREE.Vector3(-0.012, 2.545, 0),
+      new THREE.Vector3(-0.032, 2.600, 0),
+      new THREE.Vector3(-0.078, 2.636, 0),
+      new THREE.Vector3(-0.138, 2.660, 0)
+    ], false, 'centripetal');
+  }
+
+  function _mascotGrassCurves() {
+    function gp(x, y, out) {
+      var yy = _mascotClamp(y, 0.38, 1.35);
+      var zz = _mascotBodyFrontZ(_mascotClamp(x, -0.92, 0.92), yy) + out;
+      return new THREE.Vector3(x, y, zz);
+    }
+    var defs = [
+      { name: 'Grass_Main', r: 0.035, pts: [
+        gp(0.020, 0.815, 0.020), gp(0.070, 0.822, 0.145), gp(0.098, 0.800, 0.165), gp(0.040, 0.786, 0.158),
+        gp(-0.110, 0.772, 0.140), gp(-0.300, 0.726, 0.115), gp(-0.480, 0.666, 0.100),
+        gp(-0.615, 0.612, 0.095), gp(-0.688, 0.588, 0.095)
+      ] },
+      { name: 'Grass_Top', r: 0.029, pts: [
+        gp(-0.150, 0.774, 0.100), gp(-0.050, 0.800, 0.150), gp(0.035, 0.816, 0.170), gp(0.084, 0.822, 0.156)
+      ] },
+      { name: 'Grass_HangLong', r: 0.032, pts: [
+        gp(-0.355, 0.706, 0.106), gp(-0.445, 0.646, 0.110), gp(-0.498, 0.552, 0.125),
+        gp(-0.515, 0.462, 0.150), gp(-0.545, 0.402, 0.170)
+      ] },
+      { name: 'Grass_HangShort', r: 0.030, pts: [
+        gp(-0.292, 0.736, 0.118), gp(-0.378, 0.672, 0.125), gp(-0.435, 0.592, 0.145), gp(-0.456, 0.522, 0.165)
+      ] }
+    ];
+    for (var i = 0; i < defs.length; i++) {
+      defs[i].curve = new THREE.CatmullRomCurve3(defs[i].pts, false, 'centripetal');
+    }
+    return defs;
+  }
+
+  /* 角色几何统一缓存：同款角色共用 1 份 geometry，最多 6 名玩家也不会重复占显存 */
+  function _mascotGeos() {
+    if (_mascotGeoCache) return _mascotGeoCache;
+    var body = _mascotShare(_mascotFlipIfInward(_mascotGrid(76, 100, _mascotBodyPoint), 0, 0, 0));
+
+    var hatCap = _mascotShare(_mascotRevolve([
+      [0.002, 2.395], [0.040, 2.393], [0.085, 2.387], [0.140, 2.376], [0.200, 2.362],
+      [0.270, 2.341], [0.340, 2.314], [0.420, 2.280], [0.500, 2.240], [0.570, 2.200],
+      [0.635, 2.160], [0.690, 2.126], [0.720, 2.106], [0.732, 2.091], [0.725, 2.079], [0.704, 2.071]
+    ], 84, 2.0));
+
+    var ribs = MASCOT_HAT.ribCount;
+    var step = Math.PI * 2 / ribs;
+    var ribHalf = 0.105;
+    var skirt = _mascotFlipIfInward(_mascotGrid(28, 144, function (t, th01, p) {
+      var a = th01 * Math.PI * 2;
+      var base = _mascotHatSkirtBase(t);
+      var r = base[0], y = base[1];
+      var m = Math.abs((((a % step) + step) % step) - step * 0.5);
+      var q = m / ribHalf;
+      var bump = q < 1 ? Math.pow(1 - q * q, 1.4) : 0;
+      var ramp = _mascotSstep(0.02, 0.14, t) * (1 - _mascotSstep(0.82, 0.92, t));
+      var d = 0.023 * bump * ramp;
+      r += d * 0.507; y += d * 0.862;
+      p.set(Math.sin(a) * r, y, Math.cos(a) * r);
+    }), 0, 1.95, 0);
+    skirt = _mascotShare(skirt);
+
+    var rimPts = [];
+    for (var i = 0; i <= 36; i++) {
+      var ra = (i / 36) * Math.PI * 2;
+      rimPts.push([1.258 + 0.100 * Math.cos(ra), 1.682 + 0.085 * Math.sin(ra)]);
+    }
+    var hatRim = _mascotShare(_mascotRevolve(rimPts, 84, 1.682));
+
+    // 帽带（玩家专属配色）：贴着裙面上沿的一圈宽丝带，俯视角与正面都能一眼分辨不同玩家的棋子
+    var band = _mascotFlipIfInward(_mascotGrid(3, 72, function (t01, a01, p) {
+      var bt = _mascotLerp(0.155, 0.245, t01);
+      var baseB = _mascotHatSkirtBase(bt);
+      var aaB = a01 * Math.PI * 2;
+      var rrB = baseB[0] + 0.040, yyB = baseB[1] + 0.033;
+      p.set(Math.sin(aaB) * rrB, yyB, Math.cos(aaB) * rrB);
+    }), 0, 1.95, 0);
+    var hatBand = _mascotShare(band);
+
+    var underProfile = [
+      [0.002, 1.742], [0.250, 1.740], [0.500, 1.734], [0.750, 1.724],
+      [0.950, 1.708], [1.100, 1.686], [1.200, 1.660], [1.262, 1.630]
+    ];
+    var hatUnder = _mascotFlipIfInward(_mascotGrid(underProfile.length - 1, 60, function (t01, a01, p) {
+      var fi = t01 * (underProfile.length - 1);
+      var i0 = Math.min(underProfile.length - 2, Math.floor(fi));
+      var f = fi - i0;
+      var rr2 = _mascotLerp(underProfile[i0][0], underProfile[i0 + 1][0], f);
+      var yy2 = _mascotLerp(underProfile[i0][1], underProfile[i0 + 1][1], f);
+      var aa2 = a01 * Math.PI * 2;
+      p.set(Math.sin(aa2) * rr2, yy2, Math.cos(aa2) * rr2);
+    }), 0, 2.3, 0);
+    hatUnder = _mascotShare(hatUnder);
+
+    var leaf = _mascotFlipIfInward(_mascotGrid(52, 36, function (t, a01, p) {
+      var w = Math.pow(Math.max(0, Math.sin(Math.PI * Math.pow(t, 0.55))), 0.5) * (1 - 0.08 * t);
+      var phi = a01 * Math.PI * 2;
+      p.set(0.45 * t, Math.cos(phi) * 0.335 * 0.5 * w, Math.sin(phi) * 0.26 * 0.5 * w);
+    }), 0.45 * 0.42, 0, 0);
+    leaf = _mascotShare(leaf);
+
+    var stem = _mascotShare(new THREE.TubeGeometry(_mascotStemCurve(), 36, 0.043, 12, false));
+    var stemBase = _mascotShare(new THREE.SphereGeometry(0.043, 16, 10));
+
+    var leg = _mascotShare(_mascotRevolve([
+      [0.002, 0.000], [0.060, 0.000], [0.100, 0.004], [0.132, 0.014], [0.156, 0.036],
+      [0.170, 0.080], [0.178, 0.150], [0.190, 0.270], [0.204, 0.390], [0.212, 0.460]
+    ], 36, 0.2));
+
+    var arm = _mascotShare(new THREE.CapsuleGeometry(0.112, 0.34, 10, 20));
+    var eye = new THREE.CapsuleGeometry(0.039, 0.478, 10, 22);
+    eye.rotateZ(Math.PI / 2);
+    eye.scale(1, 1, 0.9);
+    eye = _mascotShare(eye);
+    var cheek = new THREE.SphereGeometry(1, 24, 16);
+    cheek.scale(0.158, 0.095, 0.058);
+    cheek = _mascotShare(cheek);
+
+    var grassDefs = _mascotGrassCurves();
+    var grass = [];
+    for (var gi = 0; gi < grassDefs.length; gi++) {
+      var b = grassDefs[gi];
+      grass.push({
+        name: b.name,
+        tube: _mascotShare(new THREE.TubeGeometry(b.curve, 40, b.r, 10, false)),
+        tip: b.curve.getPoint(1),
+        r: b.r
+      });
+    }
+    var tipGeo = _mascotShare(new THREE.SphereGeometry(1, 12, 8));
+
+    _mascotGeoCache = {
+      body: body, hatCap: hatCap, hatSkirt: skirt, hatRim: hatRim, hatUnder: hatUnder, hatBand: hatBand,
+      leaf: leaf, stem: stem, stemBase: stemBase, leg: leg, arm: arm,
+      eye: eye, cheek: cheek, grass: grass, tip: tipGeo
+    };
+    return _mascotGeoCache;
+  }
+
+  /* 固定部件材质共用：草帽 / 帽底 / 嫩芽 / 青草 / 腮红 / 眼睛；身体材质按玩家配色单独生成 */
+  function _mascotMats() {
+    if (_mascotMatCache) return _mascotMatCache;
+    _mascotMatCache = {
+      hat: _mascotShare(new THREE.MeshStandardMaterial({ color: 0xF3B375, roughness: 0.58, metalness: 0, envMapIntensity: 0.35 })),
+      hatUnder: _mascotShare(new THREE.MeshStandardMaterial({ color: 0xBF7B42, roughness: 0.66, metalness: 0, envMapIntensity: 0.25, side: THREE.DoubleSide })),
+      sprout: _mascotShare(new THREE.MeshStandardMaterial({ color: 0xAFEF45, roughness: 0.44, metalness: 0, envMapIntensity: 0.38, emissive: 0x5a8a12, emissiveIntensity: 0.06 })),
+      grass: _mascotShare(new THREE.MeshStandardMaterial({ color: 0x7FDD0E, roughness: 0.46, metalness: 0, envMapIntensity: 0.32, emissive: 0x3f7a08, emissiveIntensity: 0.05 })),
+      pink: _mascotShare(new THREE.MeshStandardMaterial({ color: 0xFDD0EE, roughness: 0.60, metalness: 0, envMapIntensity: 0.30, emissive: 0xf28fc6, emissiveIntensity: 0.05 })),
+      eye: _mascotShare(new THREE.MeshStandardMaterial({ color: 0x151822, roughness: 0.34, metalness: 0, envMapIntensity: 0.20 }))
+    };
+    return _mascotMatCache;
   }
 
   function makeToken(colorDef) {
     var g = new THREE.Group();
+    // model 作为可整体缩放 / 晃动的外层（保持缩放 1，待机挤压与点击回弹不会破坏内部 0.30 比例）
     var model = new THREE.Group();
     model.rotation.y = CAM_FACE_Y;
     g.add(model);
+    var art = new THREE.Group();
+    art.name = 'SproutCapBuddy';
+    art.scale.setScalar(TOKEN_MODEL_SCALE);
+    model.add(art);
 
-    var tex = mascotTextures();
-    var main = new THREE.Color(colorDef.hex).lerp(new THREE.Color(0xffffff), 0.18);
+    var G = _mascotGeos(), M = _mascotMats();
+    var main = new THREE.Color(colorDef.hex).lerp(new THREE.Color(0xffffff), 0.12);
     var matBody = new THREE.MeshPhysicalMaterial({
-      color: main, roughness: 0.55, metalness: 0,
-      clearcoat: 0.24, clearcoatRoughness: 0.58,
-      emissive: main, emissiveIntensity: 0.08,
-      bumpMap: tex.grainBump, bumpScale: 0.0035
+      color: main, roughness: 0.52, metalness: 0,
+      clearcoat: 0.18, clearcoatRoughness: 0.58,
+      emissive: main.clone(), emissiveIntensity: 0.05,
+      envMapIntensity: 0.42
     });
-    var matCrease = new THREE.MeshStandardMaterial({ color: main.clone().multiplyScalar(0.78), roughness: 0.62, metalness: 0 });
-    var matStraw = new THREE.MeshPhysicalMaterial({
-      color: 0xf2ac5a, roughness: 0.66, metalness: 0,
-      clearcoat: 0.06, clearcoatRoughness: 0.7,
-      map: tex.strawMap, bumpMap: tex.strawMap, bumpScale: 0.007
-    });
-    var matStrawHi = new THREE.MeshStandardMaterial({ color: 0xeaaf63, roughness: 0.60, metalness: 0 });
-    var matLeaf = new THREE.MeshStandardMaterial({ color: 0x7adc22, roughness: 0.36, metalness: 0, emissive: 0x5aa014, emissiveIntensity: 0.08 });
-    var matStem = new THREE.MeshStandardMaterial({ color: 0x68bc20, roughness: 0.40, metalness: 0 });
-    var matVein = new THREE.MeshStandardMaterial({ color: 0x9dea4c, roughness: 0.42, metalness: 0 });
-    var matEye = new THREE.MeshPhysicalMaterial({ color: 0x2b323c, roughness: 0.26, metalness: 0, clearcoat: 0.48, clearcoatRoughness: 0.34 });
-    var matBlush = new THREE.MeshPhysicalMaterial({ color: 0xff9dc0, roughness: 0.58, metalness: 0, clearcoat: 0.22, clearcoatRoughness: 0.52, emissive: 0xff7fae, emissiveIntensity: 0.08 });
-    var matGrass = new THREE.MeshStandardMaterial({ color: 0x7ccf2c, roughness: 0.38, metalness: 0, emissive: 0x4f9a10, emissiveIntensity: 0.06 });
 
-    // 躯干：圆润方体，下宽上窄
-    var bodyW = 0.50, bodyH = 0.53, bodyD = 0.44;
-    var bodyY = 0.112 + bodyH * 0.5;
-    var body = new THREE.Mesh(makeSoftBodyGeo(bodyW, bodyH, bodyD, 3.6, 0.10), matBody);
-    body.position.set(0, bodyY, 0);
-    body.castShadow = true; body.receiveShadow = true;
-    model.add(body);
+    // 身体
+    var bodyMesh = _mascotMesh(G.body, matBody, 'Body');
+    bodyMesh.position.set(0, MASCOT_BODY.cy, 0);
+    art.add(bodyMesh);
 
-    // 短粗小脚
-    var legGeo = new THREE.CapsuleGeometry(0.064, 0.07, 8, 24);
-    var legL = new THREE.Mesh(legGeo, matBody); legL.position.set(-0.128, 0.099, 0.014);
-    var legR = new THREE.Mesh(legGeo, matBody); legR.position.set(0.128, 0.099, 0.014);
-    legL.castShadow = legR.castShadow = true; legL.receiveShadow = legR.receiveShadow = true;
-    model.add(legL); model.add(legR);
-
-    // 短粗小手臂（向外下方伸出）
-    var armGeo = new THREE.CapsuleGeometry(0.052, 0.075, 8, 24);
-    var upY = new THREE.Vector3(0, 1, 0);
-    for (var ai = -1; ai <= 1; ai += 2) {
-      var arm = new THREE.Mesh(armGeo, matBody);
-      var dir = new THREE.Vector3(ai * 0.74, -0.67, 0.04).normalize();
-      arm.position.set(ai * 0.222, 0.432, 0.008).addScaledVector(dir, 0.078);
-      arm.quaternion.setFromUnitVectors(upY, dir);
-      arm.castShadow = true; arm.receiveShadow = true;
-      model.add(arm);
-    }
-
-    // 背后的小沟（轻微凸起细节）
-    var crease = new THREE.Mesh(new THREE.CapsuleGeometry(0.0078, 0.050, 4, 10), matCrease);
-    crease.position.set(0, 0.240, -0.2215);
-    crease.rotation.z = 0.04;
-    model.add(crease);
-
-    // 草帽：宽檐浅锥 + 卷边帽檐 + 放射状凸棱；帽顶嫩芽（弯曲茎 + 饱满叶片）同组
-    var hat = new THREE.Group();
-    var V2 = THREE.Vector2;
-    var hatPts = [
-      new V2(0.000, 0.205), new V2(0.045, 0.197), new V2(0.085, 0.175), new V2(0.165, 0.122),
-      new V2(0.245, 0.068), new V2(0.300, 0.032), new V2(0.336, 0.015), new V2(0.362, 0.006),
-      new V2(0.382, -0.003), new V2(0.391, -0.019), new V2(0.379, -0.039), new V2(0.355, -0.037),
-      new V2(0.340, -0.016), new V2(0.284, 0.004), new V2(0.204, 0.036), new V2(0.115, 0.074),
-      new V2(0.044, 0.099), new V2(0.000, 0.103)
+    // 斗笠（帽盖 / 12 道伞骨裙面 / 卷边帽檐 / 帽底）放在帽心枢轴，待机时整体轻晃
+    var hatPivot = new THREE.Group();
+    hatPivot.name = 'Hat';
+    hatPivot.position.set(0, 1.72, 0);
+    art.add(hatPivot);
+    var hatParts = [
+      [G.hatCap, M.hat, 'Hat_Cap'],
+      [G.hatSkirt, M.hat, 'Hat_Skirt_Ribs'],
+      [G.hatRim, M.hat, 'Hat_Rim'],
+      [G.hatUnder, M.hatUnder, 'Hat_Underside']
     ];
-    hatPts.reverse(); // 自下而上排列，保证 Lathe 法线朝外
-    var hatMesh = new THREE.Mesh(new THREE.LatheGeometry(hatPts, 64), matStraw);
-    hatMesh.castShadow = true; hatMesh.receiveShadow = true;
-    hat.add(hatMesh);
-    var ribGeo = new THREE.CapsuleGeometry(0.0115, 0.175, 6, 14);
-    var ribTilt = Math.PI / 2 + 0.59;
-    for (var ri = 0; ri < 8; ri++) {
-      var ribWrap = new THREE.Group();
-      ribWrap.rotation.y = ri * Math.PI / 4;
-      var rib = new THREE.Mesh(ribGeo, matStrawHi);
-      rib.position.set(0, 0.084, 0.215);
-      rib.rotation.x = ribTilt;
-      rib.castShadow = true; rib.receiveShadow = true;
-      ribWrap.add(rib);
-      hat.add(ribWrap);
+    for (var hi = 0; hi < hatParts.length; hi++) {
+      var hm = _mascotMesh(hatParts[hi][0], hatParts[hi][1], hatParts[hi][2]);
+      hm.position.y = -1.72;
+      hatPivot.add(hm);
+    }
+    // 玩家配色帽带：绕在帽盖根部，俯视角也能区分不同玩家
+    var hatBand = _mascotMesh(G.hatBand, matBody, 'Hat_Band');
+    hatBand.position.y = -1.72;
+    hatPivot.add(hatBand);
+
+    // 嫩芽：弯茎 + 肥厚叶片，挂在斗笠组内随帽轻晃，叶片绕茎顶枢轴摆动
+    var sprout = new THREE.Group();
+    sprout.name = 'Sprout';
+    sprout.position.y = -1.72;
+    hatPivot.add(sprout);
+    sprout.add(_mascotMesh(G.stem, M.sprout, 'Sprout_Stem'));
+    var stemBase = _mascotMesh(G.stemBase, M.sprout, 'Sprout_Stem_Base');
+    stemBase.position.set(0, 2.36, 0);
+    sprout.add(stemBase);
+    var leafPivot = new THREE.Group();
+    leafPivot.name = 'Sprout_Leaf';
+    leafPivot.position.set(-0.012, 2.578, 0);
+    leafPivot.rotation.z = THREE.MathUtils.degToRad(143);
+    sprout.add(leafPivot);
+    leafPivot.add(_mascotMesh(G.leaf, M.sprout, 'Sprout_Leaf_Body'));
+
+    var zAxis = new THREE.Vector3(0, 0, 1);
+    // 闭眼：两条水平深色短条，贴合脸面法线
+    for (var es = -1; es <= 1; es += 2) {
+      var eSpot = _mascotSurfaceSpot(0.51 * es, 1.005, 0.018);
+      var eye = _mascotMesh(G.eye, M.eye, es < 0 ? 'Eye_L' : 'Eye_R');
+      eye.position.copy(eSpot.pos);
+      eye.quaternion.setFromUnitVectors(zAxis, eSpot.n);
+      art.add(eye);
     }
 
-    // 帽顶嫩芽：弯曲茎 + 饱满叶片（帽内局部坐标，帽心在 y=0.577）
-    var stemCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0.000, 0.192, 0.000),
-      new THREE.Vector3(0.000, 0.245, 0.004),
-      new THREE.Vector3(0.014, 0.292, 0.009),
-      new THREE.Vector3(0.034, 0.328, 0.015)
-    ]);
-    var stem = new THREE.Mesh(new THREE.TubeGeometry(stemCurve, 14, 0.0135, 8), matStem);
-    stem.castShadow = true;
-    hat.add(stem);
-    var leafShape = new THREE.Shape();
-    leafShape.moveTo(0, 0);
-    leafShape.bezierCurveTo(0.032, 0.058, 0.108, 0.066, 0.176, 0.014);
-    leafShape.bezierCurveTo(0.116, -0.042, 0.042, -0.050, 0, 0);
-    var leafGeo = new THREE.ExtrudeGeometry(leafShape, { depth: 0.020, bevelEnabled: true, bevelThickness: 0.012, bevelSize: 0.012, bevelSegments: 3, curveSegments: 12 });
-    leafGeo.translate(0, 0, -0.010);
-    var leaf = new THREE.Mesh(leafGeo, matLeaf);
-    leaf.position.set(0.032, 0.324, 0.015);
-    leaf.rotation.set(-0.14, 0.55, 0.98);
-    leaf.castShadow = true;
-    // 叶脉：叶片正面的浅绿隆起细脉，近看更有层次
-    var veinPts = [
-      new THREE.Vector3(0.010, -0.004, 0.0216),
-      new THREE.Vector3(0.045, 0.008, 0.0236),
-      new THREE.Vector3(0.085, 0.016, 0.0238),
-      new THREE.Vector3(0.122, 0.017, 0.0232),
-      new THREE.Vector3(0.152, 0.011, 0.0222)
-    ];
-    var vein = new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(veinPts), 14, 0.0034, 6), matVein);
-    leaf.add(vein);
-    hat.add(leaf);
-
-    // 帽身略微缩小并向后轻仰：对局镜头（俯角 31°）下露出眉眼与整张脸
-    hat.scale.set(0.95, 1.0, 0.95);
-    hat.position.y = 0.592;
-    hat.rotation.x = -0.10;
-    model.add(hat);
-
-    // 闭眼：两条水平深色短条
-    var eyeGeo = new THREE.CapsuleGeometry(0.0145, 0.098, 6, 16);
-    for (var ei = -1; ei <= 1; ei += 2) {
-      var eye = new THREE.Mesh(eyeGeo, matEye);
-      eye.position.set(ei * 0.102, 0.458, 0.216);
-      eye.rotation.z = Math.PI / 2;
-      model.add(eye);
+    // 粉色椭圆腮红（略嵌脸面贴合并沿曲面旋转）
+    for (var cs = -1; cs <= 1; cs += 2) {
+      var cSpot = _mascotSurfaceSpot(0.60 * cs, 0.772, -0.010);
+      var cheek = _mascotMesh(G.cheek, M.pink, cs < 0 ? 'Cheek_L' : 'Cheek_R');
+      cheek.position.copy(cSpot.pos);
+      cheek.quaternion.setFromUnitVectors(zAxis, cSpot.n);
+      art.add(cheek);
     }
 
-    // 粉色椭圆腮红（贴合脸面弧度）
-    var cheekGeo = new THREE.SphereGeometry(1, 20, 14);
-    for (var ci = -1; ci <= 1; ci += 2) {
-      var cheek = new THREE.Mesh(cheekGeo, matBlush);
-      cheek.scale.set(0.047, 0.031, 0.013);
-      cheek.position.set(ci * 0.158, 0.370, 0.2085);
-      cheek.rotation.y = ci * 0.29;
-      model.add(cheek);
+    // 手臂：短粗圆头胶囊，向下外撇 44°
+    var up = new THREE.Vector3(0, 1, 0);
+    for (var as = -1; as <= 1; as += 2) {
+      var dir = new THREE.Vector3(0.74 * as, -0.673, 0).normalize();
+      var anchor = new THREE.Vector3(0.965 * as, 1.08, 0.02);
+      var mid = anchor.clone().addScaledVector(dir, 0.17);
+      var arm = _mascotMesh(G.arm, matBody, as < 0 ? 'Arm_L' : 'Arm_R');
+      arm.position.copy(mid);
+      arm.quaternion.setFromUnitVectors(up, dir);
+      art.add(arm);
     }
 
-    // 嘴里叼的一撮青草（多片纤细弯曲草叶向一侧散开）
-    var grass = new THREE.Group();
-    grass.position.set(-0.022, 0.362, 0.208);
-    var blades = [
-      { r: 0.0090, p: [[0, 0, 0], [0.030, 0.020, 0.008], [0.072, 0.030, 0.013], [0.120, 0.022, 0.015], [0.158, 0.002, 0.014]] },
-      { r: 0.0085, p: [[0.002, -0.002, 0.002], [0.040, 0.002, 0.009], [0.085, 0.000, 0.013], [0.130, -0.016, 0.014], [0.152, -0.036, 0.012]] },
-      { r: 0.0080, p: [[0.004, -0.004, 0.002], [0.035, -0.014, 0.008], [0.075, -0.034, 0.012], [0.108, -0.058, 0.012], [0.122, -0.078, 0.010]] },
-      { r: 0.0072, p: [[0, 0.002, 0.002], [0.014, 0.026, 0.006], [0.032, 0.048, 0.008], [0.054, 0.062, 0.008]] },
-      { r: 0.0070, p: [[0.002, -0.004, 0.002], [0.026, -0.020, 0.007], [0.052, -0.044, 0.009], [0.066, -0.066, 0.008]] }
-    ];
-    var tipSph = new THREE.SphereGeometry(1, 10, 8);
-    for (var bi = 0; bi < blades.length; bi++) {
-      var bd = blades[bi];
-      var pts = [];
-      for (var pi = 0; pi < bd.p.length; pi++) pts.push(new THREE.Vector3(bd.p[pi][0], bd.p[pi][1], bd.p[pi][2]));
-      var bCurve = new THREE.CatmullRomCurve3(pts);
-      var bMesh = new THREE.Mesh(new THREE.TubeGeometry(bCurve, 18, bd.r, 8), matGrass);
-      grass.add(bMesh);
-      var tip = new THREE.Mesh(tipSph, matGrass);
-      tip.scale.setScalar(bd.r * 0.96);
-      tip.position.copy(pts[pts.length - 1]);
-      grass.add(tip);
+    // 腿：上粗下略细的圆角短柱
+    for (var ls = -1; ls <= 1; ls += 2) {
+      var leg = _mascotMesh(G.leg, matBody, ls < 0 ? 'Leg_L' : 'Leg_R');
+      leg.position.set(0.60 * ls, 0, 0.03);
+      art.add(leg);
     }
-    model.add(grass);
 
-    // 供待机动作使用：记录可动部件及初始姿态
+    // 嘴里的草茎：四股，从嘴部向前探出后甩向角色右前方并下垂
+    for (var gi = 0; gi < G.grass.length; gi++) {
+      var gr = G.grass[gi];
+      art.add(_mascotMesh(gr.tube, M.grass, gr.name));
+      var tip = _mascotMesh(G.tip, M.grass, gr.name + '_Tip');
+      tip.position.copy(gr.tip);
+      tip.scale.setScalar(gr.r);
+      art.add(tip);
+    }
+
     g.userData.mascot = {
       model: model,
-      hat: hat,
-      leaf: leaf,
-      leafBase: leaf.rotation.clone(),
-      hatBase: hat.rotation.clone()
+      hat: hatPivot,
+      leaf: leafPivot,
+      leafBase: leafPivot.rotation.clone(),
+      hatBase: hatPivot.rotation.clone()
     };
     return g;
   }
 
   function buildTokens(players) {
-    // 清理旧棋子
+    // 清理旧棋子（几何与固定材质为共享缓存，_disposeModel 只会释放玩家专属的身体材质）
     for (var i = 0; i < tokens.length; i++) {
       if (tokens[i] && tokens[i].group) {
         unregisterRoot(tokens[i].group);
+        _disposeModel(tokens[i].group);
         if (tokens[i].group.parent) scene.remove(tokens[i].group);
       }
     }
@@ -3444,12 +3609,16 @@ window.Scene3D = (function () {
         return;
       }
       var n = arr.length;
+      // 同格多名玩家：按斗笠半径自适应扩大站位环，保证 2~6 人同格时斗笠不互相穿模
+      // 上限 0.76 让 6 人环最外沿仍落在单个地砖（半宽 1.14）之内
+      var ringR = 0.4;
+      if (n > 1) ringR = Math.max(0.4, Math.min(0.76, TOKEN_FOOT_R / Math.sin(Math.PI / n)));
       arr.forEach(function (pi, k) {
         var ox = 0, oz = 0;
         if (n > 1) {
           var ang = -Math.PI / 2 + k * Math.PI * 2 / n;
-          ox = Math.cos(ang) * 0.4;
-          oz = Math.sin(ang) * 0.4;
+          ox = Math.cos(ang) * ringR;
+          oz = Math.sin(ang) * ringR;
         }
         moves.push({ idx: pi, x: def.x + ox, z: def.z + oz, tile: tileNo });
       });
@@ -4136,7 +4305,7 @@ window.Scene3D = (function () {
       }
       if (activeArrow) {
         activeArrow.visible = true;
-        activeArrow.position.set(tk.group.position.x, tk.group.position.y + 1.22 + Math.sin(t * 3.4) * 0.1, tk.group.position.z);
+        activeArrow.position.set(tk.group.position.x, tk.group.position.y + TOKEN_MODEL_H + 0.24 + Math.sin(t * 3.4) * 0.1, tk.group.position.z);
         activeArrow.rotation.y = t * 1.2;
       }
     } else if (activeRing) {
@@ -4524,8 +4693,9 @@ window.Scene3D = (function () {
     if (!root) return;
     root.traverse(function (o) {
       if (o.isMesh) {
-        if (o.geometry && o.geometry.dispose) o.geometry.dispose();
-        if (o.material && o.material.dispose) o.material.dispose();
+        // 共享几何 / 固定部件材质常驻复用，只释放每个角色独有的身体材质
+        if (o.geometry && o.geometry.dispose && !(o.geometry.userData && o.geometry.userData.shared)) o.geometry.dispose();
+        if (o.material && o.material.dispose && !(o.material.userData && o.material.userData.shared)) o.material.dispose();
       }
     });
   }
@@ -4585,8 +4755,8 @@ window.Scene3D = (function () {
       var ground = new THREE.Mesh(new THREE.PlaneGeometry(5, 5), new THREE.ShadowMaterial({ opacity: 0.17, color: 0x3b2f1e }));
       ground.rotation.x = -Math.PI / 2; ground.position.y = 0.002; ground.receiveShadow = true; sc.add(ground);
       var cam = new THREE.PerspectiveCamera(22, 1, 0.1, 30);
-      var az = 34 * Math.PI / 180, el = 13 * Math.PI / 180, dist = 3.32;
-      var tgt = new THREE.Vector3(0, 0.50, 0);
+      var az = 34 * Math.PI / 180, el = 13 * Math.PI / 180, dist = 2.78;
+      var tgt = new THREE.Vector3(0, 0.42, 0);
       cam.position.set(
         tgt.x + Math.sin(az) * Math.cos(el) * dist,
         tgt.y + Math.sin(el) * dist,
@@ -4866,6 +5036,29 @@ window.Scene3D = (function () {
       if (!t || t.moving || t.hidden) return false;
       t.idleType = type; t.idleLast = type; t.idleStart = performance.now(); t.idleDur = 1300;
       return true;
+    },
+    getTokenModelDebug: function () {
+      var box = new THREE.Box3(), size = new THREE.Vector3();
+      return tokens.map(function (tk, i) {
+        var meshes = 0, parts = [];
+        tk.group.traverse(function (o) {
+          if (o.isMesh) { meshes++; if (o.name) parts.push(o.name); }
+        });
+        box.setFromObject(tk.group);
+        box.getSize(size);
+        var m = tk.group.userData.mascot;
+        var bodyMesh = tk.group.getObjectByName('Body');
+        return {
+          idx: i, meshes: meshes,
+          bodyHex: bodyMesh && bodyMesh.material ? '#' + bodyMesh.material.color.getHexString() : null,
+          size: { x: +size.x.toFixed(3), y: +size.y.toFixed(3), z: +size.z.toFixed(3) },
+          minY: +box.min.y.toFixed(3), maxY: +box.max.y.toFixed(3),
+          baseY: +tk.group.position.y.toFixed(3),
+          hasMascot: !!(m && m.model && m.hat && m.leaf),
+          jaw: tk.jailed ? tk.jailFloor : -1,
+          parts: parts
+        };
+      });
     }
   };
 })();
