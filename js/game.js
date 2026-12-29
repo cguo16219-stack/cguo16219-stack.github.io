@@ -281,7 +281,7 @@
     bBuild.title = blocked ? '本回合被禁止建造' : '只有停到自己的地块后才能建造 / 升级（每次停留限 1 次，不能建造其他自有地块）';
     bTrade.title = blocked ? '本回合被禁止交易' : '在自己的回合里和其他玩家交换现金 / 地产';
     bAssets.title = '抵押空地换现金、赎回，或拆除建筑回收 50% 建造费';
-    if (bItems) bItems.title = '查看道具背包：使用炸弹卡 / 遥控骰 / 双倍骰 / 顺风卡 / 免税卡 / 换位卡 / 财运卡等';
+    if (bItems) bItems.title = '查看道具背包：使用炸弹卡 / 遥控骰 / 双倍骰 / 顺风卡 / 免税卡 / 换位卡等；财运卡、医保卡自动生效';
     if (bSet) bSet.disabled = false;     // 规则 / 设置始终可用（其他玩家操作回合、观察位也可查看）
     if (bRules) bRules.disabled = false;
   }
@@ -328,6 +328,8 @@
         if (!pl) return;
         if (pl.doubleStreak != null) delete pl.doubleStreak;
         if (!pl.items || typeof pl.items !== 'object') pl.items = {};
+        // 已下架 / 移除的道具卡（如旧版护身符）从旧存档中清理掉
+        Object.keys(pl.items).forEach(function (itemId) { if (!C.itemById(itemId)) delete pl.items[itemId]; });
         if (!pl.buffs || typeof pl.buffs !== 'object') pl.buffs = {};
         if (typeof pl.skipTurns !== 'number') pl.skipTurns = 0;
         if (typeof pl.restTurns !== 'number') pl.restTurns = 0;
@@ -1022,6 +1024,33 @@
     });
   }
 
+  /* 仅本机显示的确认弹窗（不会同步到联机其他玩家，供设置里的投降等本地操作使用） */
+  function showLocalConfirm(opts) {
+    return new Promise(function (resolve) {
+      var html = '<div class="m-head"><div><h3 class="m-title">' + opts.title + '</h3>' +
+        (opts.sub ? '<p class="m-sub">' + opts.sub + '</p>' : '') + '</div></div>' +
+        '<div class="m-body">' + (opts.body || '') + '</div>' +
+        '<div class="m-actions"><button class="btn btn-ghost grow" data-cf="no">' + (opts.cancelLabel || '取消') + '</button>' +
+        '<button class="btn btn-danger grow" data-cf="yes">' + (opts.confirmLabel || '确认') + '</button></div>';
+      var card = openModalShell(html, { local: true });
+      if (!card) { resolve(false); return; }
+      var done = false;
+      function finish(v) {
+        if (done) return;
+        done = true;
+        closeModal();
+        resolve(v);
+      }
+      card.addEventListener('click', function (ev) {
+        var b = ev.target && ev.target.closest ? ev.target.closest('[data-cf]') : null;
+        if (!b) return;
+        finish(b.getAttribute('data-cf') === 'yes');
+      });
+      var back = document.querySelector('#local-modal-root .modal-backdrop');
+      if (back) back.addEventListener('click', function () { finish(false); });
+    });
+  }
+
   /* ============================================================
      规则弹窗 / 设置弹窗
      ============================================================ */
@@ -1089,6 +1118,7 @@
       '</div>';
     if (inGame) {
       html += '<div class="setting-group"><div class="setting-title">本局操作</div><div class="danger-zone">' +
+        '<button class="btn btn-danger btn-sm" data-act="surrender">投降认输</button>' +
         ((ONLINE && ONLINE.isOnline()) ?
           '<button class="btn btn-ghost btn-sm" data-act="online-leave">离开房间并返回首页</button>' :
           '<button class="btn btn-ghost btn-sm" data-act="home-save">返回首页（保留存档）</button>' +
@@ -1144,6 +1174,47 @@
       toast('画面已恢复默认', 'good');
     });
     if (inGame) {
+      var sdBtn = card.querySelector('[data-act="surrender"]');
+      if (sdBtn) sdBtn.addEventListener('click', function () {
+        if (!state || state.over) return;
+        var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
+        var mySlot = onlineNow && ONLINE.getMySlot ? ONLINE.getMySlot() : state.current;
+        if (onlineNow && mySlot !== state.current) {
+          closeModal();
+          toast('只能在自己的回合投降', 'info');
+          return;
+        }
+        if (busy || state.stage !== 'roll') {
+          closeModal();
+          toast('当前正在结算中，请轮到你的准备阶段时再投降', 'info');
+          return;
+        }
+        var me = state.players[mySlot];
+        if (!me || me.bankrupt) { closeModal(); return; }
+        closeModal();
+        showLocalConfirm({
+          title: '确认投降？',
+          sub: esc(me.name) + ' 将立即退出本局',
+          body: '<p>' + esc(me.name) + ' 名下全部现金与地产将收归银行，剩余玩家继续对局；若只剩 1 名玩家则直接结算。投降后无法撤销。</p>',
+          cancelLabel: '继续对局',
+          confirmLabel: '确认投降'
+        }).then(function (yes) {
+          if (!yes || !state || state.over) return;
+          if (onlineNow) {
+            if (ONLINE.isHost && ONLINE.isHost()) {
+              performSurrender(mySlot);
+            } else {
+              guestLockUntil = Date.now() + 1800;
+              ONLINE.sendIntent('surrender');
+              setStatus('已发送投降请求，等待房主同步…');
+              updateButtons();
+              setTimeout(function () { updateButtons(); }, 1850);
+            }
+          } else {
+            performSurrender(mySlot);
+          }
+        });
+      });
       var ol = card.querySelector('[data-act="online-leave"]');
       if (ol) ol.addEventListener('click', function () {
         closeModal();
@@ -1209,7 +1280,7 @@
       var feeLine;
       if (!bdef) feeLine = '<div class="tt-line"><span>空地过路费</span><b>¥' + fmt(city.tolls.base) + '</b></div>';
       else if (bld === 'hotel') feeLine = '<div class="tt-line"><span>旅馆 Lv.' + lv + ' 过路费</span><b>¥' + fmt(C.tollFor(city, 'hotel', 0, lv)) + ' · 需掷骰</b></div><div class="tt-note">等级倍率：' + C.levelMultSummary() + ' · 他人停留掷骰 ≤6 还要多停 1 回合</div>';
-      else if (bld === 'research') feeLine = '<div class="tt-line"><span>科研所 Lv.' + lv + ' 过路费</span><b>¥' + fmt(C.tollFor(city, 'research', 0, lv)) + '</b></div><div class="tt-note">等级倍率：' + C.levelMultSummary() + ' · 地主自己每次停留随机抽 1 张道具卡</div>';
+      else if (bld === 'research') feeLine = '<div class="tt-line"><span>科研所 Lv.' + lv + ' 过路费</span><b>¥' + fmt(C.tollFor(city, 'research', 0, lv)) + '</b></div><div class="tt-note">等级倍率：' + C.levelMultSummary() + ' · 地主自己每次停留支付 ¥' + fmt(C.researchFee || 0) + ' 研发经费，随机抽 1 张道具卡</div>';
       else feeLine = '<div class="tt-line"><span>餐馆 Lv.' + lv + ' 基础餐费</span><b>¥' + fmt(C.tollFor(city, 'restaurant', 2, lv)) + ' × 倍率</b></div><div class="tt-note">等级倍率：' + C.levelMultSummary() + '；他人停留掷骰：' + C.restTierSummary() + '</div>';
       return '<div class="tt-head"><span class="tt-dot" style="background:' + city.groupColor + '"></span>' +
         '<span class="tt-name">' + city.name + '</span>' +
@@ -1224,8 +1295,8 @@
     }
     if (d.type === 'start') return '<div class="tt-head"><span class="tt-name">起点</span></div><div class="tt-note">经过或停留在起点，可领取 ¥' + fmt(C.passGoSalary) + ' 工资。</div>';
     if (d.type === 'jail') return '<div class="tt-head"><span class="tt-name">监狱</span></div><div class="tt-note">停留即入狱，并立刻选择：上交 ' + fmt(C.bailCost) + ' 元保释金（或用保释卡）立即出狱；或被拘留一回合，下回合暂停行动。</div>';
-    if (d.type === 'hospital') return '<div class="tt-head"><span class="tt-name">菜狗医院</span></div><div class="tt-note">平时经过 / 停留没有任何效果；玩家受伤时会派出救护车接回医院，支付 ¥' + fmt(C.hospitalCost) + ' 并停一回合（医保卡可免救护车费）。</div>';
-    if (d.type === 'shop') return '<div class="tt-head"><span class="tt-name">道具商店</span></div><div class="tt-note">停留可购买随机展示的 4 种道具卡（每次到访限购 1 张，且上回买过的卡本次不售卖；共 ' + C.itemCards.length + ' 种：保释卡 / 护身符 / 炸弹卡 / 医保卡 等）。</div>';
+    if (d.type === 'hospital') return '<div class="tt-head"><span class="tt-name">菜狗医院</span></div><div class="tt-note">平时经过 / 停留没有任何效果；玩家受伤时会派出救护车接回医院，支付 ¥' + fmt(C.hospitalCost) + ' 并停一回合（医保卡可免救护车费，财运卡可把费用改为等额收入）。</div>';
+    if (d.type === 'shop') return '<div class="tt-head"><span class="tt-name">道具商店</span></div><div class="tt-note">停留可购买随机展示的 4 种道具卡（每次到访限购 1 张，且上回买过的卡本次不售卖；共 ' + C.itemCards.length + ' 种：保释卡 / 炸弹卡 / 财运卡 / 医保卡 等）。</div>';
     if (d.type === 'chance') return '<div class="tt-head"><span class="tt-name">机会</span></div><div class="tt-note">停留抽一张机会卡（现金、移动、入狱、受伤住院、道具卡' + (punishEnabled() ? '、小 / 中惩罚' : '') + '等）。</div>';
     if (d.type === 'fate') return '<div class="tt-head"><span class="tt-name">命运</span></div><div class="tt-note">停留抽一张命运卡（现金、移动、入狱、受伤住院、道具卡' + (punishEnabled() ? '、小 / 中惩罚' : '') + '等）。</div>';
     if (d.type === 'tax') return '<div class="tt-head"><span class="tt-name">' + d.name + '</span></div><div class="tt-note">停留需缴纳 ¥' + fmt(d.amount) + '。</div>';
@@ -1291,11 +1362,9 @@
       while (true) {
         if (state.over) break;
         var exempt = C.exempt[level];
-        var shieldN = itemCount(pid, 'shield');
         var btns = [
           { label: '接受惩罚 · 随机抽题', value: 'accept', cls: 'btn-primary grow' }
         ];
-        if (shieldN > 0) btns.push({ label: '使用护身符 · 直接免除（剩 ' + shieldN + ' 张）', value: 'shield', cls: 'btn-ghost grow' });
         btns.push({ label: '支付 ' + fmt(exempt) + ' 元豁免', value: 'pay', cls: 'btn-ghost grow', disabled: p.cash < exempt });
         if (level === 'medium') {
           var eligible = eligiblePunishMortgageProps(pid);
@@ -1306,17 +1375,9 @@
           title: meta.name + ' · ' + p.name,
           sub: reasonText,
           body: '<div class="punish-banner ' + meta.cls + '"><div class="punish-level">' + meta.name + '</div><div class="punish-who">' + esc(p.name) + ' 触发了' + meta.name + '</div></div>' +
-            '<p class="m-note">选择 A：当场完成一道随机「真心话」或「大冒险」。<br>选择 B：支付 ' + fmt(exempt) + ' 元游戏币，直接豁免本次惩罚' + (level === 'medium' ? '（或抵押 1 块非全套空地 1 回合代替）。' : '。') + (shieldN > 0 ? '<br>道具：背包里有 ' + shieldN + ' 张护身符，可直接免除本次惩罚。' : '') + '</p>',
+            '<p class="m-note">选择 A：当场完成一道随机「真心话」或「大冒险」。<br>选择 B：支付 ' + fmt(exempt) + ' 元游戏币，直接豁免本次惩罚' + (level === 'medium' ? '（或抵押 1 块非全套空地 1 回合代替）。' : '。') + '</p>',
           buttons: btns
         });
-        if (choice === 'shield' && shieldN > 0) {
-          consumeItem(pid, 'shield');
-          if (window.AUDIO) AUDIO.sfx('item');
-          renderPlayersPanel();
-          saveState();
-          await toast(p.name + ' 使用护身符，直接免除了' + meta.name, 'good');
-          return 'shield';
-        }
         if (choice === 'pay') {
           if (p.cash < exempt) continue;
           p.cash -= exempt;
@@ -1404,12 +1465,36 @@
   /* ============================================================
      资金支付 / 破产
      ============================================================ */
+  /* 财运卡：持有后遇到强制扣款自动消耗，把「本次应付款」反转成等额收入；返回转换金额（0 表示未触发） */
+  function consumeFortuneConvert(pid, amount) {
+    if (!state || state.over || amount <= 0) return 0;
+    var p = state.players[pid];
+    if (!p || p.bankrupt) return 0;
+    if (itemCount(pid, 'cash') <= 0) return 0;
+    consumeItem(pid, 'cash');
+    p.cash += amount;
+    if (window.AUDIO) AUDIO.sfx('buy');
+    renderPlayersPanel();
+    flashCash(pid, amount);
+    return amount;
+  }
+
   async function payTo(payerId, amount, creditorId, meta) {
     meta = meta || {};
     var p = state.players[payerId];
     if (!p) return 'bankrupt';
     amount = Math.max(0, Math.round(amount));
     if (amount <= 0) return 'paid';
+    // 财运卡：下一次强制扣款自动生效，本次应付款不再扣除，改为等额加给玩家（买地 / 建造 / 商店等主动消费不走 payTo）
+    if (itemCount(payerId, 'cash') > 0 && !meta.noFortune) {
+      consumeFortuneConvert(payerId, amount);
+      var fortuneDetail = meta.label || (meta.kind === 'rent' && meta.cityName ? (meta.cityName + ' 过路费') : '');
+      var fortuneMsg = p.name + ' 的财运卡自动生效：原本应付 ¥' + fmt(amount) + (fortuneDetail ? '（' + fortuneDetail + '）' : '') + '，改为获得 ¥' + fmt(amount) + '！';
+      if (!meta.fortuneSilent) await toast(fortuneMsg, 'good');
+      renderPlayersPanel();
+      saveState();
+      return 'fortune';
+    }
     // 免税卡护盾：下一次缴纳税金 / 罚款自动全额免除
     if (p.buffs && p.buffs.taxFree && (meta.kind === 'tax' || meta.kind === 'fine')) {
       p.buffs.taxFree = 0;
@@ -1477,7 +1562,8 @@
     return 'paid';
   }
 
-  async function declareBankruptcy(pid, creditorId) {
+  async function declareBankruptcy(pid, creditorId, opts) {
+    opts = opts || {};
     var p = state.players[pid];
     if (!p || p.bankrupt) return;
     var creditor = (creditorId != null && state.players[creditorId] && !state.players[creditorId].bankrupt) ? state.players[creditorId] : null;
@@ -1496,19 +1582,42 @@
     }
     p.bankrupt = true;
     p.inJail = false; p.jailTurns = 0; p.blocked = false;
+    p.skipTurns = 0; p.restTurns = 0; p.restReason = '';
     if (state.bankruptOrder.indexOf(pid) < 0) state.bankruptOrder.push(pid);
     SC.setTokenVisible(pid, false);
     SC.layoutTokens(state.players, false);
     if (window.AUDIO) AUDIO.sfx('bankrupt');
     renderPlayersPanel();
     if (creditor) flashCash(creditor.id, 0);
-    toast(p.name + ' 宣告破产，退出游戏！', 'bad');
+    toast(p.name + (opts.surrender ? ' 选择投降，退出本局！' : ' 宣告破产，退出游戏！'), 'bad');
     var alive = state.players.filter(function (x) { return !x.bankrupt; });
     if (alive.length <= 1) {
       var ranking = [alive[0].id];
       for (var k = state.bankruptOrder.length - 1; k >= 0; k--) ranking.push(state.bankruptOrder[k]);
       await endGame({ type: 'bankrupt', winnerId: alive[0].id, ranking: ranking });
     }
+  }
+
+  /* 投降认输：当前玩家确认后退出本局，现金与地产收归银行；其他玩家继续对局，仅剩 1 人时直接结算 */
+  async function performSurrender(pid) {
+    if (!state || state.over) return false;
+    var p = state.players[pid];
+    if (!p || p.bankrupt) return false;
+    var alive = state.players.filter(function (x) { return !x.bankrupt; });
+    if (alive.length <= 1) return false;
+    closeModal();
+    setBusy(true);
+    p.skipTurns = 0; p.restTurns = 0; p.restReason = ''; p.items = {};
+    await declareBankruptcy(pid, null, { surrender: true });
+    if (!state || state.over) return true;
+    if (pid === state.current) {
+      await endTurn();
+    } else {
+      saveState();
+      setBusy(false);
+      updateButtons();
+    }
+    return true;
   }
 
   /* ============================================================
@@ -1655,7 +1764,7 @@
   function buildEffectText(city, btype, level) {
     var lv = C.clampLevel(level || 1);
     if (btype === 'hotel') return 'Lv.' + lv + ' 过路费 <b>¥' + fmt(C.tollFor(city, 'hotel', 0, lv)) + '</b>；他人停留先掷骰：总点数 &gt; 6 只付过路费，≤ 6 另停 1 回合。';
-    if (btype === 'research') return 'Lv.' + lv + ' 过路费 <b>¥' + fmt(C.tollFor(city, 'research', 0, lv)) + '</b>；他人停留支付；自己每次停留随机抽 1 张道具卡。';
+    if (btype === 'research') return 'Lv.' + lv + ' 过路费 <b>¥' + fmt(C.tollFor(city, 'research', 0, lv)) + '</b>；他人停留支付；自己每次停留可支付 ¥' + fmt(C.researchFee || 0) + ' 研发经费，随机抽 1 张道具卡。';
     return 'Lv.' + lv + ' 基础餐费 <b>¥' + fmt(C.tollFor(city, 'restaurant', 2, lv)) + '</b> × 骰子倍率：' + C.restTierSummary() + '。';
   }
 
@@ -2172,10 +2281,15 @@
     renderPlayersPanel();
     var fee = waived ? 0 : C.hospitalCost;
     if (fee > 0) {
-      await payTo(idx, fee, null, { kind: 'hospital', label: '菜狗医院救护车费', silent: true });
+      var payRes = await payTo(idx, fee, null, { kind: 'hospital', label: '菜狗医院救护车费', silent: true, fortuneSilent: true });
       if (!p.bankrupt && state && !state.over) {
-        await toast((reason ? (p.name + ' ' + reason + '，') : (p.name + ' 受伤，')) +
-          '救护车送往「菜狗」医院：支付 ¥' + fmt(fee) + ' 救护车费，并暂停一回合', 'bad');
+        if (payRes === 'fortune') {
+          await toast((reason ? (p.name + ' ' + reason + '，') : (p.name + ' 受伤，')) +
+            '救护车送往「菜狗」医院：财运卡自动生效，原本 ¥' + fmt(fee) + ' 救护车费改为等额收入，但仍需暂停一回合', 'good');
+        } else {
+          await toast((reason ? (p.name + ' ' + reason + '，') : (p.name + ' 受伤，')) +
+            '救护车送往「菜狗」医院：支付 ¥' + fmt(fee) + ' 救护车费，并暂停一回合', 'bad');
+        }
       }
     } else {
       if (window.AUDIO) AUDIO.sfx('item');
@@ -2229,7 +2343,7 @@
                 : '<button class="mini-btn primary" data-act="shop-buy" data-shop-item="' + ic.id + '"' + (afford ? '' : ' disabled') + '>¥' + fmt(ic.price) + (afford ? ' 购买' : ' 现金不足') + '</button>')) +
             '</div></div>';
         });
-        html += '</div><p class="m-note">每次到访最多购买 1 张道具卡，买下后本次其余卡片不可再买；你上回买过的卡本次不会出现在货架上。道具会保存在背包里；炸弹卡、遥控骰等需要在掷骰前的准备阶段使用。停在自己的科研所也能随机产出道具卡。</p></div>' +
+        html += '</div><p class="m-note">每次到访最多购买 1 张道具卡，买下后本次其余卡片不可再买；你上回买过的卡本次不会出现在货架上。道具会保存在背包里；炸弹卡、遥控骰等需要在掷骰前的准备阶段使用；财运卡、医保卡持有后会自动触发。停在自己的科研所可支付研发经费随机产出道具卡。</p></div>' +
           '<div class="m-actions"><button class="btn btn-primary" data-act="shop-close">离开商店</button></div>';
         var card = openModalShell(html, { cls: 'modal-shop' });
         if (!card) { resolve(); return; }
@@ -2268,7 +2382,7 @@
   async function promptJailEntry(idx, reason) {
     var p = state.players[idx];
     if (!p || p.bankrupt) return;
-    var canPay = p.cash >= C.bailCost;
+    var canPay = p.cash >= C.bailCost || itemCount(idx, 'cash') > 0;
     var bailN = itemCount(idx, 'bail');
     var btns = [
       { label: canPay ? ('上交保释金 · ¥' + fmt(C.bailCost)) : ('保释金 ¥' + fmt(C.bailCost) + '（现金不足）'), value: 'bail', cls: canPay ? 'btn-primary grow' : 'btn-ghost grow', disabled: !canPay },
@@ -2284,7 +2398,8 @@
         '<div>② <b>被拘留一回合</b>：本回合结束后，下一回合暂停一次；再下一回合自动出狱恢复行动。</div>' +
         (bailN > 0 ? '<div>③ <b>使用保释卡</b>：消耗 1 张保释卡直接出狱，不花现金（当前持有 ' + bailN + ' 张）。</div>' : '') +
         '</div>' +
-        (canPay ? '' : '<p class="m-note">当前现金 ¥' + fmt(p.cash) + '，不足 ' + fmt(C.bailCost) + ' 元保释金，只能选择被拘留一回合' + (bailN > 0 ? '或使用保释卡' : '') + '。</p>'),
+        (canPay ? '' : '<p class="m-note">当前现金 ¥' + fmt(p.cash) + '，不足 ' + fmt(C.bailCost) + ' 元保释金，只能选择被拘留一回合' + (bailN > 0 ? '或使用保释卡' : '') + '。</p>') +
+        (itemCount(idx, 'cash') > 0 ? '<p class="m-note tone-good">持有财运卡：选择「上交保释金」时，本次 ' + fmt(C.bailCost) + ' 元保释金将自动改为等额收入（+' + fmt(C.bailCost) + ' 元），并立即出狱。</p>' : ''),
       buttons: btns
     });
     if (!state || state.over) return;
@@ -2296,13 +2411,22 @@
       renderPlayersPanel();
       await toast(p.name + ' 使用保释卡，直接出狱，下一回合正常行动！', 'good');
     } else if (res === 'bail' && canPay) {
-      p.cash -= C.bailCost;
-      if (window.AUDIO) AUDIO.sfx('rent');
-      p.inJail = false; p.jailTurns = 0;
-      SC.layoutTokens(state.players, true);
-      renderPlayersPanel();
-      flashCash(idx, -C.bailCost);
-      await toast(p.name + ' 上交 ' + fmt(C.bailCost) + ' 元保释金，立即出狱，下一回合正常行动！', 'good');
+      var bailFortune = consumeFortuneConvert(idx, C.bailCost);
+      if (bailFortune > 0) {
+        if (window.AUDIO) AUDIO.sfx('item');
+        p.inJail = false; p.jailTurns = 0;
+        SC.layoutTokens(state.players, true);
+        renderPlayersPanel();
+        await toast(p.name + ' 的财运卡自动生效：原本上交 ¥' + fmt(C.bailCost) + ' 保释金改为获得 ¥' + fmt(bailFortune) + '，立即出狱！', 'good');
+      } else {
+        p.cash -= C.bailCost;
+        if (window.AUDIO) AUDIO.sfx('rent');
+        p.inJail = false; p.jailTurns = 0;
+        SC.layoutTokens(state.players, true);
+        renderPlayersPanel();
+        flashCash(idx, -C.bailCost);
+        await toast(p.name + ' 上交 ' + fmt(C.bailCost) + ' 元保释金，立即出狱，下一回合正常行动！', 'good');
+      }
     } else {
       p.inJail = true; p.jailTurns = 1;
       renderPlayersPanel();
@@ -2338,9 +2462,12 @@
       var kicker, title, sub;
       if (isItem) {
         if (isResearch) {
+          var rFee = Math.max(0, Number(ctx.feePaid) || 0);
           kicker = '科研所 · 研发成功';
           title = '研发出一张道具卡';
-          sub = esc(p.name) + ' 停在自己的科研所，获得 1 张道具卡 · 按下按钮后才翻开';
+          sub = esc(p.name) + ' 停在自己的科研所' +
+            (rFee > 0 ? (ctx.feeFortune ? '（财运卡生效：研发经费 ¥' + fmt(rFee) + ' 改为等额收入）' : '（已支付研发经费 ¥' + fmt(rFee) + '）') : '') +
+            ' · 获得 1 张道具卡 · 按下按钮后才翻开';
         } else {
           var fromChance = itemFrom === 'chance';
           var fromFate = itemFrom === 'fate';
@@ -2548,14 +2675,35 @@
   async function grantResearchItem(idx, tileIdx) {
     var p = state.players[idx];
     var city = C.BOARD[tileIdx].city;
+    var fee = Math.max(0, Math.round(Number(C.researchFee) || 0));
+    var feeFortune = false;
+    if (fee > 0) {
+      if (p.cash < fee && itemCount(idx, 'cash') <= 0) {
+        await toast(p.name + ' 现金不足 ¥' + fmt(fee) + '，无法支付 ' + city.name + ' 科研所的研发经费，本次未研发道具卡', 'bad');
+        return;
+      }
+      if (itemCount(idx, 'cash') > 0) {
+        consumeFortuneConvert(idx, fee);
+        feeFortune = true;
+        if (window.AUDIO) AUDIO.sfx('item');
+      } else {
+        p.cash -= fee;
+        if (window.AUDIO) AUDIO.sfx('rent');
+        renderPlayersPanel();
+        flashCash(idx, -fee);
+      }
+      saveState();
+      if (!state || state.over) return;
+    }
     var def = C.itemCards[Math.floor(Math.random() * C.itemCards.length)];
     addItem(idx, def.id, 1);
     renderPlayersPanel();
     if (window.AUDIO) AUDIO.sfx('item');
-    await showCardDrawModal('item', p, { name: def.name, short: def.short, color: def.color, text: def.desc }, { research: true });
+    await showCardDrawModal('item', p, { name: def.name, short: def.short, color: def.color, text: def.desc }, { research: true, feePaid: fee, feeFortune: feeFortune });
     renderPlayersPanel();
     saveState();
-    await toast(p.name + ' 在 ' + city.name + ' 的科研所研发出「' + def.name + '」，已收入背包', 'good');
+    var feeTxt = fee > 0 ? (feeFortune ? '（财运卡生效，研发经费 ¥' + fmt(fee) + ' 改为等额收入）' : '（支付研发经费 ¥' + fmt(fee) + '）') : '';
+    await toast(p.name + ' 在 ' + city.name + ' 的科研所' + feeTxt + '研发出「' + def.name + '」，已收入背包', 'good');
   }
   async function promptUseFreeRent(pid, amount, cityName) {
     if (itemCount(pid, 'freeRent') <= 0) return false;
@@ -2814,7 +2962,7 @@
     var idx = p.id;
     while (true) {
       if (!state || state.over) return;
-      var canPay = p.cash >= C.bailCost;
+      var canPay = p.cash >= C.bailCost || itemCount(idx, 'cash') > 0;
       var bailN = itemCount(idx, 'bail');
       var btns = [
         { label: canPay ? ('上交保释金 · ¥' + fmt(C.bailCost)) : ('保释金 ¥' + fmt(C.bailCost) + '（现金不足）'), value: 'bail', cls: canPay ? 'btn-primary grow' : 'btn-ghost grow', disabled: !canPay },
@@ -2825,7 +2973,8 @@
           '<div>① <b>上交保释金 ' + fmt(C.bailCost) + ' 元</b>：立即出狱，本回合正常掷骰子。</div>' +
           '<div>② <b>被拘留一回合</b>：本回合暂停行动，下一次轮到你时自动出狱。</div>' +
           (bailN > 0 ? '<div>③ <b>使用保释卡</b>：消耗 1 张保释卡直接出狱，不花现金（当前持有 ' + bailN + ' 张）。</div>' : '') +
-          '</div>';
+          '</div>' +
+          (itemCount(idx, 'cash') > 0 ? '<p class="m-note tone-good">持有财运卡：选择「上交保释金」时，本次 ' + fmt(C.bailCost) + ' 元保释金将自动改为等额收入（+' + fmt(C.bailCost) + ' 元），并立即出狱。</p>' : '');
       var res = await showModal({
         kicker: '监狱',
         title: '监狱 · ' + p.name,
@@ -2849,17 +2998,29 @@
         return;
       }
       if (res === 'bail') {
-        if (p.cash < C.bailCost) continue;
-        p.cash -= C.bailCost;
-        if (window.AUDIO) AUDIO.sfx('rent');
-        p.inJail = false; p.jailTurns = 0;
-        SC.layoutTokens(state.players, true);
-        state.stage = 'roll';
-        saveState();
-        renderPlayersPanel();
-        flashCash(idx, -C.bailCost);
-        setStatus('轮到 ' + p.name + ' 掷骰子');
-        await toast(p.name + ' 上交 ' + fmt(C.bailCost) + ' 元保释金，出狱！', 'good');
+        if (p.cash < C.bailCost && itemCount(idx, 'cash') <= 0) continue;
+        var jailFortune = consumeFortuneConvert(idx, C.bailCost);
+        if (jailFortune > 0) {
+          if (window.AUDIO) AUDIO.sfx('item');
+          p.inJail = false; p.jailTurns = 0;
+          SC.layoutTokens(state.players, true);
+          state.stage = 'roll';
+          saveState();
+          renderPlayersPanel();
+          setStatus('轮到 ' + p.name + ' 掷骰子');
+          await toast(p.name + ' 的财运卡自动生效：原本上交 ¥' + fmt(C.bailCost) + ' 保释金改为获得 ¥' + fmt(jailFortune) + '，出狱！', 'good');
+        } else {
+          p.cash -= C.bailCost;
+          if (window.AUDIO) AUDIO.sfx('rent');
+          p.inJail = false; p.jailTurns = 0;
+          SC.layoutTokens(state.players, true);
+          state.stage = 'roll';
+          saveState();
+          renderPlayersPanel();
+          flashCash(idx, -C.bailCost);
+          setStatus('轮到 ' + p.name + ' 掷骰子');
+          await toast(p.name + ' 上交 ' + fmt(C.bailCost) + ' 元保释金，出狱！', 'good');
+        }
         setBusy(false);
         updateButtons();
         return;
@@ -3432,7 +3593,7 @@
         var p = state.players[pid];
         if (!p) { closeModal(); resolve(); return; }
         var html = '<div class="m-head"><div><h3 class="m-title">道具背包</h3>' +
-          '<p class="m-sub">' + esc(p.name) + ' · 现金 ¥' + fmt(p.cash) + ' · 停在自己建造的「科研所」上每次随机获得 1 张道具卡</p></div>' +
+          '<p class="m-sub">' + esc(p.name) + ' · 现金 ¥' + fmt(p.cash) + ' · 停在自己建造的「科研所」上每次支付 ¥' + fmt(C.researchFee || 0) + ' 研发经费可随机获得 1 张道具卡</p></div>' +
           '<button class="m-close" data-act="close" aria-label="关闭">×</button></div><div class="m-body">';
         var any = false;
         html += '<div class="item-list">';
@@ -3440,11 +3601,11 @@
           var n = itemCount(pid, ic.id);
           if (!n) return;
           any = true;
-          var usableNow = (ic.id === 'lucky' || ic.id === 'double' || ic.id === 'cash' || ic.id === 'bomb' || ic.id === 'taxFree' || ic.id === 'boost' || ic.id === 'swap');
+          var usableNow = (ic.id === 'lucky' || ic.id === 'double' || ic.id === 'bomb' || ic.id === 'taxFree' || ic.id === 'boost' || ic.id === 'swap');
           var op = '';
           if (usableNow) op = '<button class="mini-btn primary" data-use="' + ic.id + '">使用</button>';
           else if (ic.id === 'bail') op = '<span class="item-hint">入狱时弹窗可选使用</span>';
-          else if (ic.id === 'shield') op = '<span class="item-hint">触发小 / 中惩罚时弹窗可选使用</span>';
+          else if (ic.id === 'cash') op = '<span class="item-hint">下次强制扣款时自动使用，改为等额加钱</span>';
           else if (ic.id === 'freeRent') op = '<span class="item-hint">停在他人地产付费用时弹窗可选使用</span>';
           else if (ic.id === 'medical') op = '<span class="item-hint">受伤送医时自动使用，免 1000 元救护车费</span>';
           html += '<div class="item-row"><span class="item-ico" style="background:' + ic.color + '">' + ic.short + '</span>' +
@@ -3452,10 +3613,11 @@
             '<div class="item-op">' + op + '</div></div>';
         });
         html += '</div>';
-        if (!any) html += '<p class="m-note">背包还是空的。停在自己建造的「科研所」上可随机获得道具卡，停在「道具商店」可以用现金购买。</p>';
+        if (!any) html += '<p class="m-note">背包还是空的。停在自己建造的「科研所」上可支付研发经费随机获得道具卡，停在「道具商店」可以用现金购买。</p>';
         if (p.buffs && p.buffs.double) html += '<p class="m-note tone-good">当前效果：下一次掷骰的移动步数 ×2（已生效，掷骰后消耗）。</p>';
         if (p.buffs && p.buffs.boost) html += '<p class="m-note tone-good">当前效果：下一次掷骰的移动步数额外 +' + p.buffs.boost + ' 步（已生效，掷骰后消耗）。</p>';
         if (p.buffs && p.buffs.taxFree) html += '<p class="m-note tone-good">当前效果：下一次缴纳税金 / 罚款全额免除（已生效，触发后消耗）。</p>';
+        if (itemCount(pid, 'cash') > 0) html += '<p class="m-note tone-good">持有财运卡 ×' + itemCount(pid, 'cash') + '：下一次强制扣款（过路费 / 餐费 / 税金 / 罚款 / 救护车费等）自动触发，本次应付款改为等额加钱。</p>';
         if (p.forceRoll != null) html += '<p class="m-note tone-good">当前效果：下一次掷骰将固定为 ' + p.forceRoll + ' 点（已生效，掷骰后消耗）。</p>';
         var bombs = 0;
         Object.keys(state.mines || {}).forEach(function (k) { if (state.mines[k] && state.mines[k].owner === pid) bombs++; });
@@ -3485,19 +3647,6 @@
     if (!p || p.bankrupt) return false;
     if (state.stage !== 'roll') { toast('只能在自己掷骰前的准备阶段使用道具', 'info'); return false; }
     if (itemCount(pid, id) <= 0) return false;
-    if (id === 'cash') {
-      var def = null;
-      C.itemCards.forEach(function (ic) { if (ic.id === 'cash') def = ic; });
-      var amt = (def && def.amount) || 800;
-      consumeItem(pid, id);
-      p.cash += amt;
-      if (window.AUDIO) AUDIO.sfx('buy');
-      renderPlayersPanel();
-      flashCash(pid, amt);
-      toast(p.name + ' 使用财运卡，立即获得 ' + fmt(amt) + ' 元！', 'good');
-      saveState();
-      return true;
-    }
     if (id === 'double') {
       consumeItem(pid, id);
       if (!p.buffs) p.buffs = {};
@@ -3931,6 +4080,9 @@
     }
     if (!msg.state.seenTips) msg.state.seenTips = {};
     if (!msg.state.mines || typeof msg.state.mines !== 'object') msg.state.mines = {};
+    (msg.state.players || []).forEach(function (pl) {
+      if (pl && pl.items && typeof pl.items === 'object') Object.keys(pl.items).forEach(function (itemId) { if (!C.itemById(itemId)) delete pl.items[itemId]; });
+    });
     state = msg.state;
     emoteCooldownUntil = {};
     clearEmoteBubbles();
@@ -3958,6 +4110,9 @@
     }
     if (!ns.seenTips) ns.seenTips = {};
     if (!ns.mines || typeof ns.mines !== 'object') ns.mines = {};
+    (ns.players || []).forEach(function (pl) {
+      if (pl && pl.items && typeof pl.items === 'object') Object.keys(pl.items).forEach(function (itemId) { if (!C.itemById(itemId)) delete pl.items[itemId]; });
+    });
     if (!state) {
       handleRemoteStart({ state: ns, logs: (ONLINE.getLogs ? ONLINE.getLogs() : []) });
       return;
@@ -4036,6 +4191,7 @@
     if (busy || modalOpen) return;
     var a = payload.action;
     if (a === 'roll') { if (state.stage === 'roll') onRollClick(); }
+    else if (a === 'surrender') { if (state.stage === 'roll') performSurrender(payload.slot); }
     else if (a === 'build') onBuildClick();
     else if (a === 'items') onItemsClick();
     else if (a === 'assets') onAssetsClick();
