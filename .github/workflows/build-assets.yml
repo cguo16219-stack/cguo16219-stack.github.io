@@ -15,6 +15,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Sync v30 title bundle
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://aka.doubaocdn.com/s/YcglWdxzQo" -o /tmp/v30_bundle.zip
+          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/v30_bundle.zip'); print(z.namelist()); z.extractall('.')"
+          ls -la index.html css/login-home.css
+
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
