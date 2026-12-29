@@ -633,3 +633,343 @@ body.mode-lobby #stage { display: none; }
   .scene-transition.active .st-inner { animation-duration: 0.28s; }
   .scene-transition.active .st-bar i { animation: none; transform: translateX(30%); }
 }
+
+/* ============================================================
+   v30：从零重做的标题 —— 「小镇迎宾招牌」
+   —— 完全移除旧的大字描边字标 / 绶带 / 玻璃铭牌结构；
+      重新设计为一块小镇木牌招牌：
+      · 暖奶油招牌底板 + 青绿布艺雨棚，配色取自游戏内屋顶与主按钮
+      · 「骰号玩家」四枚立体骰子字块（首字珊瑚橙高亮，对应“开始游戏”主按钮）
+      · 「小镇大富翁」深青字 + 两侧暖金细线，底部衬线英文小字
+      · 白色大骰子停在雨棚顶上当小镇吉祥物，红 / 白小骰分列招牌两肩
+   ============================================================ */
+#screen-home {
+  --town-size: clamp(44px, min(9.8vw, 14.4vh), 124px);
+}
+#screen-home .title-anchor { top: calc(30px + 2.4 * var(--town-size)); }
+#screen-home .title-stage.town-stage {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-start;
+  flex: 0 0 auto;
+  font-size: var(--town-size);
+  line-height: 1;
+  white-space: nowrap;
+  animation: none;
+}
+.town-mark {
+  position: relative;
+  display: inline-flex;
+  flex-direction: column;
+  align-items: center;
+  padding-top: 1.04em;
+  font-family: var(--title-font);
+  line-height: 1;
+  white-space: nowrap;
+  pointer-events: none;
+}
+
+/* ---------- 停在招牌顶上的主骰子 ---------- */
+.town-mark .town-mascot {
+  --die: 0.96em;
+  --depth: 0.78em;
+  --pip: 0.155em;
+  --radius: 0.26em;
+  position: absolute;
+  left: 50%;
+  top: 0.02em;
+  width: 0.96em;
+  height: 0.96em;
+  margin: 0;
+  transform: translateX(-50%);
+  z-index: 8;
+}
+.town-mark .town-mascot .hero-scene {
+  width: var(--die);
+  height: var(--die);
+  left: 50%;
+  top: 50%;
+}
+.town-mark .town-mascot .hero-glyph { font-size: 0.72em; }
+.town-mark .town-mascot .die-contact-shadow {
+  left: 50%;
+  bottom: -0.02em;
+  width: 0.84em;
+  height: 0.2em;
+  margin-left: -0.42em;
+  opacity: 0.82;
+}
+
+/* ---------- 两肩小骰子 ---------- */
+.town-mark .sat-red {
+  --die: 0.44em;
+  --depth: 0.38em;
+  --pip: 0.08em;
+  --radius: 0.132em;
+  left: calc(50% - 2.62em);
+  top: 0.45em;
+  z-index: 7;
+  animation: satRedFloat 6.1s ease-in-out infinite;
+}
+.town-mark .sat-red .die-scene { --pip: 0.078em; perspective: 2em; }
+.town-mark .sat-white {
+  --die: 0.42em;
+  --depth: 0.36em;
+  --pip: 0.076em;
+  --radius: 0.126em;
+  left: auto;
+  right: calc(50% - 2.52em);
+  top: 0.36em;
+  z-index: 7;
+  animation: satWhiteFloat 6.8s ease-in-out infinite;
+}
+.town-mark .sat-white .die-scene { perspective: 2em; }
+
+/* 3D 骰子接管后隐藏 CSS 回退骰子 */
+body.dice3d-ready .town-mark .die-scene,
+body.dice3d-ready .town-mark .die-contact-shadow {
+  opacity: 0 !important;
+  animation: none !important;
+}
+body.dice3d-ready .town-mark .sat-red,
+body.dice3d-ready .town-mark .sat-white { animation: none !important; }
+
+/* ---------- 招牌底板 ---------- */
+.town-board {
+  position: relative;
+  z-index: 3;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  box-sizing: border-box;
+  padding: 0.54em 0.42em 0.2em;
+  border-radius: 0.34em;
+  border: 0.035em solid #fffdf5;
+  background:
+    radial-gradient(circle at 0.175em 0.6em, #eec063 0 0.028em, rgba(238, 192, 99, 0) 0.04em),
+    radial-gradient(circle at calc(100% - 0.175em) 0.6em, #eec063 0 0.028em, rgba(238, 192, 99, 0) 0.04em),
+    radial-gradient(circle at 0.175em calc(100% - 0.165em), #eec063 0 0.028em, rgba(238, 192, 99, 0) 0.04em),
+    radial-gradient(circle at calc(100% - 0.175em) calc(100% - 0.165em), #eec063 0 0.028em, rgba(238, 192, 99, 0) 0.04em),
+    linear-gradient(180deg, #fffef9 0%, #fffaf0 48%, #f9eedb 100%);
+  box-shadow:
+    0 0 0 0.042em rgba(226, 192, 126, 0.9),
+    inset 0 0.05em 0 rgba(255, 255, 255, 0.96),
+    inset 0 -0.1em 0 rgba(184, 145, 82, 0.14),
+    0 0.15em 0 #d8bc88,
+    0 0.29em 0.44em rgba(43, 70, 58, 0.25);
+}
+.town-board::before {
+  content: "";
+  position: absolute;
+  inset: 0.1em;
+  border-radius: 0.25em;
+  border: 0.014em dashed rgba(196, 152, 78, 0.42);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* ---------- 青绿布艺雨棚（对应小镇屋顶 / 游戏青绿主色） ---------- */
+.town-awning {
+  position: absolute;
+  left: -0.075em;
+  right: -0.075em;
+  top: -0.075em;
+  height: 0.35em;
+  border-radius: 0.29em 0.29em 0.115em 0.115em;
+  background:
+    repeating-linear-gradient(90deg, rgba(255, 255, 255, 0.085) 0, rgba(255, 255, 255, 0.085) 0.115em, rgba(255, 255, 255, 0) 0.115em, rgba(255, 255, 255, 0) 0.23em),
+    linear-gradient(180deg, #5bd8c4 0%, #27b39f 40%, #11917e 100%);
+  box-shadow:
+    inset 0 0.045em 0 rgba(255, 255, 255, 0.46),
+    inset 0 -0.045em 0 rgba(4, 58, 50, 0.3),
+    0 0.06em 0 #0a6f62,
+    0 0.12em 0.16em rgba(24, 68, 60, 0.24);
+  z-index: 2;
+}
+.town-awning::after {
+  content: "";
+  position: absolute;
+  left: 0.24em;
+  right: 0.24em;
+  bottom: 0.065em;
+  height: 0;
+  border-top: 0.022em dashed rgba(255, 253, 245, 0.62);
+}
+
+/* ---------- 「骰号玩家」四枚字块 ---------- */
+.town-tiles {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.115em;
+  margin-top: 0.02em;
+}
+.town-tile {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  box-sizing: border-box;
+  width: 1.26em;
+  height: 1.26em;
+  font-family: var(--title-font);
+  font-size: 0.86em;
+  font-weight: 900;
+  line-height: 1;
+  border-radius: 0.235em;
+  color: #0d6b5e;
+  border: 0.03em solid #fffdf5;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.78) 0%, rgba(255, 255, 255, 0.16) 27%, rgba(255, 255, 255, 0) 47%),
+    linear-gradient(180deg, #fffdf5 0%, #fff7e2 60%, #f4e2c0 100%);
+  box-shadow:
+    inset 0 0.042em 0 rgba(255, 255, 255, 0.94),
+    inset 0 -0.085em 0 rgba(180, 138, 74, 0.25),
+    0 0.068em 0 #d5b679,
+    0 0.132em 0 #bf9c60,
+    0 0.19em 0.22em rgba(52, 62, 48, 0.22);
+  text-shadow:
+    0 0.022em 0 rgba(255, 255, 255, 0.78),
+    0 0.055em 0.06em rgba(15, 80, 70, 0.18);
+}
+.town-tile b {
+  display: block;
+  font: inherit;
+  line-height: 1;
+  transform: translateY(-0.015em);
+}
+/* 角上的小骰点：呼应骰子主题 */
+.town-tile::after {
+  content: "";
+  position: absolute;
+  right: 0.115em;
+  top: 0.115em;
+  width: 0.078em;
+  height: 0.078em;
+  border-radius: 50%;
+  background: #edb63c;
+  box-shadow: inset 0 0.015em 0 rgba(255, 255, 255, 0.6);
+  opacity: 0.9;
+}
+.tile-1 {
+  color: #fffdf5;
+  border-color: #fff2e2;
+  background:
+    linear-gradient(180deg, rgba(255, 255, 255, 0.52) 0%, rgba(255, 255, 255, 0.12) 27%, rgba(255, 255, 255, 0) 47%),
+    linear-gradient(180deg, #ffab7f 0%, #ff875d 34%, #ff6b4a 66%, #e94e2e 100%);
+  box-shadow:
+    inset 0 0.042em 0 rgba(255, 255, 255, 0.5),
+    inset 0 -0.09em 0 rgba(164, 44, 19, 0.36),
+    0 0.068em 0 #c94324,
+    0 0.132em 0 #a73319,
+    0 0.2em 0.24em rgba(101, 35, 18, 0.28);
+  text-shadow:
+    0 0.024em 0 rgba(126, 33, 13, 0.55),
+    0 0.06em 0.06em rgba(98, 26, 12, 0.3);
+}
+.tile-1::after { background: rgba(255, 253, 245, 0.86); }
+.tile-2 { transform: rotate(1.35deg) translateY(-0.035em); }
+.tile-3 { transform: rotate(-1.2deg) translateY(0.012em); }
+.tile-3::after { background: #19a794; }
+.tile-4 { transform: rotate(1.9deg) translateY(-0.022em); }
+.tile-4::after { background: #ff6b4a; }
+.tile-1 { transform: rotate(-2.2deg) translateY(0.026em); }
+
+/* ---------- 副标题：小镇大富翁 ---------- */
+.town-subrow {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.22em;
+  margin-top: 0.12em;
+}
+.town-subtitle {
+  display: block;
+  font-family: var(--title-font);
+  font-size: 0.3em;
+  font-weight: 900;
+  line-height: 1.08;
+  letter-spacing: 0.25em;
+  padding-left: 0.25em;
+  color: #0d7465;
+  text-shadow:
+    0 0.032em 0 rgba(255, 253, 245, 0.95),
+    0 0.09em 0.08em rgba(16, 80, 70, 0.2);
+  white-space: nowrap;
+}
+.town-rule {
+  position: relative;
+  display: block;
+  flex: 0 0 auto;
+  width: 0.78em;
+  height: 0.035em;
+  border-radius: 999px;
+  background: linear-gradient(90deg, rgba(236, 178, 62, 0) 0%, #f2bf51 26%, #dfa02b 100%);
+  box-shadow: 0 0.03em 0 rgba(255, 253, 245, 0.7);
+}
+.town-rule::before {
+  content: "";
+  position: absolute;
+  right: -0.01em;
+  top: 50%;
+  width: 0.072em;
+  height: 0.072em;
+  border-radius: 50%;
+  background: #e9aa31;
+  box-shadow: 0 0 0 0.018em #fffdf5, 0 0.02em 0.03em rgba(120, 82, 20, 0.24);
+  transform: translate(48%, -50%);
+}
+.town-rule--right { transform: scaleX(-1); }
+
+/* ---------- 底部英文小字 ---------- */
+.town-en {
+  position: relative;
+  z-index: 2;
+  margin-top: 0.1em;
+  font-family: var(--serif-font);
+  font-size: clamp(8.5px, 0.125em, 14px);
+  font-weight: 700;
+  line-height: 1.1;
+  letter-spacing: 0.16em;
+  padding-left: 0.16em;
+  text-align: center;
+  color: rgba(17, 92, 80, 0.82);
+  text-shadow: 0 0.08em 0 rgba(255, 253, 245, 0.72);
+  white-space: nowrap;
+}
+
+/* ---------- 五颗装饰星：围绕招牌重新排布 ---------- */
+.town-mark .star-one { left: -0.38em; top: 0.52em; width: 0.28em; height: 0.28em; right: auto; }
+.town-mark .star-two { right: -0.34em; top: 0.14em; width: 0.32em; height: 0.32em; left: auto; }
+.town-mark .star-three { left: 22%; top: -0.07em; width: 0.2em; height: 0.2em; opacity: 0.85; }
+.town-mark .star-four { right: 19%; top: -0.12em; width: 0.17em; height: 0.17em; left: auto; opacity: 0.8; }
+.town-mark .star-five { left: 78%; top: 2.52em; width: 0.16em; height: 0.16em; opacity: 0.72; }
+
+/* ---------- 响应式 ---------- */
+@media (max-aspect-ratio: 4/3) {
+  #screen-home { --town-size: clamp(42px, min(9vw, 13.6vh), 102px); }
+}
+@media (max-height: 760px) {
+  #screen-home { --town-size: clamp(42px, min(9.2vw, 13.8vh), 100px); }
+}
+@media (orientation: landscape) and (max-height: 520px),
+       (orientation: portrait) and (max-width: 780px) and (hover: none),
+       (orientation: portrait) and (max-width: 780px) and (pointer: coarse) {
+  #screen-home { --town-size: clamp(40px, min(10.3vw, 14vh), 82px); }
+  .town-rule { width: 0.62em; }
+  .town-en { font-size: clamp(7.8px, 0.135em, 11px); letter-spacing: 0.12em; }
+  .town-board { padding-left: 0.36em; padding-right: 0.36em; }
+  .town-mark .sat-red { left: calc(50% - 2.58em); top: 0.47em; }
+  .town-mark .sat-white { right: calc(50% - 2.48em); top: 0.38em; }
+  .town-mark .star-one { left: -0.3em; top: 0.6em; }
+  .town-mark .star-two { right: -0.28em; top: 0.24em; }
+  .town-mark .star-five { top: 2.44em; }
+}
+@media (max-height: 390px) {
+  #screen-home { --town-size: clamp(38px, min(10vw, 13.8vh), 68px); }
+}

@@ -41,17 +41,17 @@
   <section id="screen-home" class="screen active">
   <div class="title-layer">
     <div class="title-anchor">
-      <div class="title-stage">
-        <div class="title-main" role="heading" aria-level="1" aria-label="骰号玩家：小镇大富翁">
+      <div class="title-stage town-stage">
+        <div class="town-mark" role="heading" aria-level="1" aria-label="骰号玩家：小镇大富翁">
 
-          <!-- 装饰金星 -->
+          <!-- 装饰金星（保留） -->
           <i class="title-star star-one" aria-hidden="true"></i>
           <i class="title-star star-two" aria-hidden="true"></i>
           <i class="title-star star-three" aria-hidden="true"></i>
           <i class="title-star star-four" aria-hidden="true"></i>
           <i class="title-star star-five" aria-hidden="true"></i>
 
-          <!-- 左上红色小骰子 -->
+          <!-- 左侧红色小骰子 -->
           <div class="satellite sat-red" data-die="red" aria-hidden="true">
             <div class="die-scene die-red">
               <div class="die-cube">
@@ -66,8 +66,8 @@
             </div>
           </div>
 
-          <!-- 白色大骰子 + 首字「骰」 -->
-          <div class="die-lockup" data-die="hero" aria-hidden="true">
+          <!-- 主骰子：坐在招牌顶上的小镇吉祥物 -->
+          <div class="die-lockup town-mascot" data-die="hero" aria-hidden="true">
             <span class="die-contact-shadow"></span>
             <div class="die-scene die-white die-hero hero-scene">
               <div class="die-cube hero-cube">
@@ -85,13 +85,7 @@
             </div>
           </div>
 
-          <span class="title-word" data-text="号玩家：小镇大富翁">
-            <span class="title-text-layer layer-gold" aria-hidden="true">号玩家：小镇大富翁</span>
-            <span class="title-text-layer layer-cream" aria-hidden="true">号玩家：小镇大富翁</span>
-            <span class="title-text-layer layer-fill">号玩家：小镇大富翁</span>
-          </span>
-
-          <!-- 右上白色小骰子 -->
+          <!-- 右侧白色小骰子 -->
           <div class="satellite sat-white" data-die="white" aria-hidden="true">
             <div class="die-scene die-white">
               <div class="die-cube">
@@ -105,17 +99,25 @@
               </div>
             </div>
           </div>
-        </div>
 
-        <!-- 英文副标题 + 金色装饰线 -->
-        <div class="subtitle-row">
-          <span class="gold-rule gold-rule--left" aria-hidden="true"></span>
-          <span class="gold-diamond" aria-hidden="true"></span>
-          <p class="subtitle">Dice Player One: Small Town Fortune</p>
-          <span class="gold-diamond" aria-hidden="true"></span>
-          <span class="gold-rule gold-rule--right" aria-hidden="true"></span>
+          <!-- 小镇迎宾招牌：木牌 + 青绿雨棚 + 骰子字块 -->
+          <div class="town-board">
+            <div class="town-awning" aria-hidden="true"></div>
+            <div class="town-tiles" aria-hidden="true">
+              <span class="town-tile tile-1"><b>骰</b></span>
+              <span class="town-tile tile-2"><b>号</b></span>
+              <span class="town-tile tile-3"><b>玩</b></span>
+              <span class="town-tile tile-4"><b>家</b></span>
+            </div>
+            <div class="town-subrow" aria-hidden="true">
+              <span class="town-rule"></span>
+              <span class="town-subtitle">小镇大富翁</span>
+              <span class="town-rule town-rule--right"></span>
+            </div>
+            <div class="town-en" aria-hidden="true">DICE PLAYER ONE · SMALL TOWN FORTUNE</div>
+          </div>
+
         </div>
-        <div class="subtitle-underline" aria-hidden="true"><span></span></div>
       </div>
     </div>
   </div>
