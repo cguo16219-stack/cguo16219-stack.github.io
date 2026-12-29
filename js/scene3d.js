@@ -57,6 +57,8 @@ window.Scene3D = (function () {
   var pickables = [];
   var tokens = [];
   var activeIdx = -1;
+  var lastMoveRec = { idx: -1, path: [], samples: [] }; // v24：最近一次跳跃移动的采样，供调试/回归检查速度与朝向
+  var motionTimeScale = 1; // 仅供慢动作回归测试放大时间尺度，正式运行恒为 1
   var activeRing, activeArrow;
   var tweens = [];
   var raycaster, pointer;
@@ -396,6 +398,12 @@ window.Scene3D = (function () {
     return 1 + c3 * Math.pow(t - 1, 3) + c1 * Math.pow(t - 1, 2);
   }
   function easeInOutQuad(t) { return t < 0.5 ? 2 * t * t : 1 - Math.pow(-2 * t + 2, 2) / 2; }
+  function normAngle(a) { return Math.atan2(Math.sin(a), Math.cos(a)); }
+  // v24：跳跃位移进度——起跳与下落阶段更快，接近最高点时因重力把动能转为势能而明显减速
+  function hopProgress(p) {
+    var p2 = p * p, p3 = p2 * p;
+    return clamp(0.6 * p + 1.2 * (4 / 3 * p3 - 2 * p2 + p), 0, 1);
+  }
 
   function tween(dur, step, ease, delay) {
     return new Promise(function (resolve) {
@@ -3412,26 +3420,58 @@ window.Scene3D = (function () {
     if (!tok) return;
     cancelInteractionRoot(tok.group);
     cancelIdle(tok, false);
-    resetIdlePose(tok, false);
+    resetIdlePose(tok, true);
     tok.moving = true;
     var g = tok.group;
     var restY = TILE_TOP - REST_SINK;
+    lastMoveRec = { idx: playerIdx, path: path.slice(), samples: [], startedAt: performance.now() };
     for (var k = 0; k < path.length; k++) {
       var def = C.BOARD[path[k]];
-      var sx = g.position.x, sz = g.position.z, sy = g.position.y;
+      var sx = g.position.x, sz = g.position.z;
       var ex = def.x, ez = def.z;
-      await tween(0.21, function (t) {
-        g.position.x = sx + (ex - sx) * t;
-        g.position.z = sz + (ez - sz) * t;
-        g.position.y = sy + (restY - sy) * t + Math.sin(Math.PI * t) * 0.46;
-      });
+      var dx = ex - sx, dz = ez - sz;
+      var dist = Math.sqrt(dx * dx + dz * dz);
+      // v24：每段跳跃按抛体运动处理：时间尺度随距离微调，高度随距离略增；
+      // 竖直方向 y = 4H·p(1-p) 是标准重力抛物线（g = 8H/T²），水平方向起跳/落地快、最高点慢。
+      var dur = clamp(0.205 + dist * 0.033, 0.25, 0.48) * motionTimeScale;
+      var hopH = clamp(0.18 + dist * 0.155, 0.34, 0.66);
+      // v24：跳跃时角色面向前进方向（模型本身朝 CAM_FACE_Y，因此给 group 补上方向差）
+      var startYaw = g.rotation.y;
+      var wantYaw = dist > 0.0001 ? (Math.atan2(dx, dz) - CAM_FACE_Y) : startYaw;
+      var dYaw = normAngle(wantYaw - startYaw);
+      await tween(dur, function (p) {
+        var u = hopProgress(p);
+        g.position.x = sx + dx * u;
+        g.position.z = sz + dz * u;
+        g.position.y = restY + 4 * hopH * p * (1 - p);
+        if (dist > 0.0001) g.rotation.y = startYaw + dYaw * easeOutCubic(clamp(p / 0.5, 0, 1));
+        if (lastMoveRec.samples.length < 1800) {
+          lastMoveRec.samples.push({
+            hop: k, p: +p.toFixed(4), t: Math.round(performance.now() - lastMoveRec.startedAt),
+            x: +g.position.x.toFixed(4), y: +g.position.y.toFixed(4), z: +g.position.z.toFixed(4),
+            yaw: +g.rotation.y.toFixed(4)
+          });
+        }
+      }, null);
       g.position.set(ex, restY, ez);
       tok.tile = path[k];
       recomputeRest();
       pressTile(path[k], 0.95);
       if (window.AUDIO) window.AUDIO.sfx('step');
-      await sleep(42);
+      await sleep(42 * motionTimeScale);
     }
+    // v24：落地后平滑转回面向镜头，避免瞬间扭头
+    var backYaw = normAngle(g.rotation.y);
+    if (Math.abs(backYaw) > 0.02) {
+      await tween(0.22 * motionTimeScale, function (p) {
+        g.rotation.y = backYaw * (1 - easeInOutQuad(p));
+      });
+    }
+    g.rotation.y = 0;
+    g.position.y = restY;
+    lastMoveRec.finalYaw = +g.rotation.y.toFixed(4);
+    lastMoveRec.finalY = +g.position.y.toFixed(4);
+    lastMoveRec.finishedAt = performance.now() - lastMoveRec.startedAt;
     tok.moving = false;
     tok.idleNext = performance.now() + IDLE_MIN_MS + Math.random() * IDLE_RAND_MS;
   }
@@ -4576,6 +4616,8 @@ window.Scene3D = (function () {
       };
     },
     animateAmbulance: animateAmbulance,
+    getMoveDebug: function () { return JSON.parse(JSON.stringify(lastMoveRec)); },
+    _setMotionScale: function (s) { motionTimeScale = Math.max(1, Math.min(12, Number(s) || 1)); return motionTimeScale; },
     getTokenAnchor: getTokenAnchor,
     getMineDebug: function () { return mineItems.map(function (m) { return { tile: m.tile, owner: m.owner, x: m.group.position.x, z: m.group.position.z }; }); },
     onTileHover: function (cb) { hoverCb = cb; },

@@ -378,7 +378,8 @@ window.AUDIO = (function () {
         a = pool[sfxIdx[name]];
         try { a.currentTime = 0; } catch (e2) { /* ignore */ }
       }
-      a.volume = clamp(settings.sfxVol * 0.9, 0, 1);
+      // v24：基础音效整体调响一些（骰子/金币/脚步/点击/抽卡等），特别小的互动音效与扣钱音效保持原音量
+      a.volume = clamp(settings.sfxVol * 1.15, 0, 1);
       var p = a.play();
       if (p && p.catch) p.catch(function () { /* ignore */ });
     } catch (e) { /* ignore */ }
