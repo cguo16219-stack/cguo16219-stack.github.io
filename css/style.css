@@ -2320,26 +2320,26 @@ body.modal-waiting-active #hud { z-index: 101; }
   .icon-btn .slash { width: 20px; }
   #topbar .btn-ghost { padding: 6px 10px; font-size: 11.5px; box-shadow: inset 0 0 0 2px rgba(34, 60, 56, 0.12), 0 3px 0 rgba(34, 60, 56, 0.13), 0 5px 12px rgba(6, 38, 48, 0.12); }
 
-  /* 左侧玩家面板：小卡片、保留表情按钮 */
+  /* 左侧玩家面板：更小巧的卡片、保留表情按钮 */
   #players-panel {
-    left: max(7px, var(--sal)); top: 49px; bottom: 91px;
-    width: 184px; gap: 5px; padding: 1px 3px 1px 1px;
+    left: max(6px, var(--sal)); top: 48px; bottom: 88px;
+    width: 152px; gap: 4px; padding: 1px 2px 1px 1px;
   }
-  .pcard { padding: 5px 7px; gap: 7px; border-width: 2px; border-radius: 14px; box-shadow: 0 5px 14px rgba(6, 38, 48, 0.15), inset 0 1px 0 rgba(255, 255, 255, 0.95); }
-  .pcard.current { transform: translateX(2px); box-shadow: 0 6px 16px rgba(6, 38, 48, 0.2), 0 0 0 2px rgba(255, 255, 255, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.98); }
-  .pavatar { width: 31px; height: 31px; }
-  .pavatar svg { width: 23px; height: 23px; }
-  .emoji-btn { width: 19px; height: 19px; right: -4px; bottom: -4px; border-width: 1.5px; }
-  .emoji-btn svg { width: 11px; height: 11px; }
-  .emoji-btn .emoji-cd { top: -15px; font-size: 8px; line-height: 12px; padding: 0 3px; }
-  .pname { font-size: 11.5px; gap: 3px; }
-  .ptag { font-size: 8px; padding: 1px 4px; border-radius: 4px; }
-  .pcash { font-size: 14px; }
-  .pmeta { font-size: 9px; gap: 4px; }
-  .pitems { margin-top: 2px; gap: 2px; }
-  .item-chip { font-size: 8px; gap: 1px; }
-  .item-chip i { width: 12px; height: 12px; font-size: 8px; border-radius: 4px; }
-  .cash-pop { font-size: 12px; right: 6px; top: 3px; }
+  .pcard { padding: 4px 6px; gap: 5px; border-width: 1.5px; border-radius: 12px; box-shadow: 0 4px 11px rgba(6, 38, 48, 0.14), inset 0 1px 0 rgba(255, 255, 255, 0.95); }
+  .pcard.current { transform: translateX(1px); box-shadow: 0 5px 13px rgba(6, 38, 48, 0.19), 0 0 0 2px rgba(255, 255, 255, 0.62), inset 0 1px 0 rgba(255, 255, 255, 0.98); }
+  .pavatar { width: 26px; height: 26px; border-width: 1.5px; }
+  .pavatar svg { width: 19px; height: 19px; }
+  .emoji-btn { width: 18px; height: 18px; right: -3px; bottom: -3px; border-width: 1.5px; }
+  .emoji-btn svg { width: 10px; height: 10px; }
+  .emoji-btn .emoji-cd { top: -13px; font-size: 7px; line-height: 10px; padding: 0 2px; }
+  .pname { font-size: 10px; gap: 2px; }
+  .ptag { font-size: 7px; padding: 0 3px; border-radius: 3px; }
+  .pcash { font-size: 12.5px; }
+  .pmeta { font-size: 8px; gap: 3px; }
+  .pitems { margin-top: 1px; gap: 1px; }
+  .item-chip { font-size: 7px; gap: 1px; }
+  .item-chip i { width: 10px; height: 10px; font-size: 7px; border-radius: 3px; }
+  .cash-pop { font-size: 10px; right: 4px; top: 2px; }
 
   /* 右上角播报 */
   .log-dock {
@@ -2388,6 +2388,44 @@ body.modal-waiting-active #hud { z-index: 101; }
   .modal-card.wide { width: min(680px, calc(var(--l1w, 1vw) * 96)); }
   .modal-card.modal-build { width: min(740px, calc(var(--l1w) * 96)); }
   .modal-card.modal-items, .modal-card.modal-shop, .modal-card.modal-emoji { width: min(560px, calc(var(--l1w) * 96)); }
+
+  /* 抽卡翻牌弹窗：手机横屏 / 竖屏旋转下紧凑排布，确保「接受结果 / 收入背包」按钮完整可点 */
+  .modal-card.modal-draw {
+    width: min(430px, calc(var(--l1w) * 88));
+    max-height: calc(var(--l1h) * 96);
+    padding: 9px 14px 9px;
+    overflow-x: hidden;
+    overflow-y: auto;
+    border-radius: 16px;
+    scrollbar-width: none;
+  }
+  .modal-card.modal-draw::-webkit-scrollbar { display: none; }
+  .modal-draw .m-kicker { font-size: 9px; padding: 2px 8px; margin-bottom: 3px; letter-spacing: 1.4px; }
+  .modal-draw .m-title { font-size: 17px; line-height: 1.12; }
+  .modal-draw .m-sub { font-size: 9.5px; line-height: 1.3; margin-top: 1px; }
+  .modal-draw .draw-stage { height: 166px; margin: 1px 0 2px; perspective: 720px; }
+  .modal-draw .draw-card { width: 178px; height: 156px; }
+  .modal-draw .draw-face { border-radius: 16px; }
+  .modal-draw .draw-back { box-shadow: 0 9px 20px rgba(96, 42, 4, 0.28), inset 0 0 0 1.5px rgba(255, 244, 208, 0.55); }
+  .modal-draw .draw-stage.fate .draw-back { box-shadow: 0 9px 20px rgba(14, 24, 92, 0.32), inset 0 0 0 1.5px rgba(226, 236, 255, 0.55); }
+  .modal-draw .db-ring { inset: 7px; border-radius: 11px; border-width: 1.5px; box-shadow: inset 0 0 0 2px rgba(255, 255, 255, 0.14); }
+  .modal-draw .db-ring::after { inset: 3px; border-radius: 8px; }
+  .modal-draw .db-word { font-size: 32px; letter-spacing: 4px; padding-left: 4px; }
+  .modal-draw .db-en { margin-top: 5px; font-size: 7.5px; letter-spacing: 3px; padding-left: 3px; }
+  .modal-draw .draw-front { padding: 9px 11px 10px; gap: 5px; border-width: 2px; border-radius: 16px; box-shadow: 0 9px 20px rgba(60, 40, 8, 0.22), inset 0 0 0 2px rgba(255, 255, 255, 0.72), inset 0 -4px 0 rgba(186, 128, 34, 0.1); }
+  .modal-draw .draw-stage.is-revealed .draw-front { box-shadow: 0 0 0 2px rgba(255, 255, 255, 0.5), 0 10px 22px rgba(70, 40, 6, 0.26), 0 0 18px var(--d-glow), inset 0 0 0 2px rgba(255, 255, 255, 0.72), inset 0 -4px 0 rgba(186, 128, 34, 0.1); }
+  .modal-draw .df-tag { font-size: 8.5px; padding: 2px 8px 3px; letter-spacing: 1.5px; }
+  .modal-draw .df-ico { width: 24px; height: 24px; border-radius: 8px; font-size: 12px; }
+  .modal-draw .df-name { font-size: 16px; letter-spacing: 1px; }
+  .modal-draw .df-text { font-size: 11px; line-height: 1.38; }
+  .modal-draw .df-text.item-desc { font-size: 8.8px; line-height: 1.32; }
+  .modal-draw .draw-aura { width: 200px; height: 200px; margin: -100px 0 0 -100px; }
+  .modal-draw .draw-rays { width: 230px; height: 230px; margin: -115px 0 0 -115px; }
+  .modal-draw .draw-rings i { left: -84px; top: -78px; width: 168px; height: 150px; border-radius: 15px; border-width: 2px; }
+  .modal-draw .m-actions { margin-top: 4px; gap: 6px; }
+  .modal-draw .m-actions .btn { min-height: 36px; padding: 6px 14px; font-size: 13px; border-radius: 11px; }
+  .modal-draw .draw-actions .btn,
+  .modal-draw .draw-actions .btn.grow { flex: 0 1 250px; max-width: 250px; }
   .m-head { margin-bottom: 5px; gap: 8px; }
   .m-title { font-size: 20px; }
   .m-sub { font-size: 10.5px; margin-top: 2px; line-height: 1.35; }

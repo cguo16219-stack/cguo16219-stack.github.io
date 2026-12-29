@@ -628,6 +628,7 @@ body.mode-lobby #stage { display: none; }
 @media (prefers-reduced-motion: reduce) {
   #screen-home .title-stage,
   #screen-home .subtitle-row,
+  .town-board,
   .home-dock { animation: none !important; }
   .scene-transition.active { animation-duration: 0.28s; }
   .scene-transition.active .st-inner { animation-duration: 0.28s; }
@@ -743,9 +744,11 @@ body.dice3d-ready .town-mark .sat-white { animation: none !important; }
   flex-direction: column;
   align-items: center;
   box-sizing: border-box;
-  padding: 0.54em 0.42em 0.2em;
+  padding: 0.6em 0.52em 0.3em;
   border-radius: 0.34em;
   border: 0.035em solid #fffdf5;
+  transform-origin: 50% 56%;
+  animation: townBoardBreathe 6.4s ease-in-out infinite;
   background:
     radial-gradient(circle at 0.175em 0.6em, #eec063 0 0.028em, rgba(238, 192, 99, 0) 0.04em),
     radial-gradient(circle at calc(100% - 0.175em) 0.6em, #eec063 0 0.028em, rgba(238, 192, 99, 0) 0.04em),
@@ -767,6 +770,10 @@ body.dice3d-ready .town-mark .sat-white { animation: none !important; }
   border: 0.014em dashed rgba(196, 152, 78, 0.42);
   pointer-events: none;
   z-index: 1;
+}
+@keyframes townBoardBreathe {
+  0%, 100% { transform: translateY(0) scale(1); }
+  50% { transform: translateY(-0.012em) scale(1.008); }
 }
 
 /* ---------- 青绿布艺雨棚（对应小镇屋顶 / 游戏青绿主色） ---------- */
@@ -804,8 +811,8 @@ body.dice3d-ready .town-mark .sat-white { animation: none !important; }
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.115em;
-  margin-top: 0.02em;
+  gap: 0.135em;
+  margin-top: 0.045em;
 }
 .town-tile {
   position: relative;
@@ -885,8 +892,8 @@ body.dice3d-ready .town-mark .sat-white { animation: none !important; }
   display: flex;
   align-items: center;
   justify-content: center;
-  gap: 0.22em;
-  margin-top: 0.12em;
+  gap: 0.26em;
+  margin-top: 0.2em;
 }
 .town-subtitle {
   display: block;
@@ -930,7 +937,7 @@ body.dice3d-ready .town-mark .sat-white { animation: none !important; }
 .town-en {
   position: relative;
   z-index: 2;
-  margin-top: 0.1em;
+  margin-top: 0.155em;
   font-family: var(--serif-font);
   font-size: clamp(8.5px, 0.125em, 14px);
   font-weight: 700;
