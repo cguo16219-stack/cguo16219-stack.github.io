@@ -15,12 +15,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Sync v33 character model bundle
-        run: |
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://envs.sh/ZSN8K2Km.bin" -o /tmp/v33_scene.zip
-          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/v33_scene.zip'); print(z.namelist()); z.extractall('.')"
-          ls -la js/scene3d.js
-
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
