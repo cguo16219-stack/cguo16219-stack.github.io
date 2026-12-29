@@ -15,12 +15,6 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
-      - name: Sync v28 source bundle
-        run: |
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://aka.doubaocdn.com/s/qwztGooZy1" -o /tmp/v28_bundle.zip
-          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/v28_bundle.zip'); print(z.namelist()); z.extractall('.')"
-          ls -la js css
-
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
