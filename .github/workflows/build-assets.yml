@@ -17,9 +17,11 @@ jobs:
 
       - name: Sync v34 audio bundle
         run: |
-          curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "https://envs.sh/4bTMZlKj.bin" -o /tmp/v34.zip
+          rm -f 'js\audio.js' 'tools\build_audio.py' || true
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "https://envs.sh/aUMRiRHy.bin" -o /tmp/v34.zip
           python3 -c "import zipfile; zipfile.ZipFile('/tmp/v34.zip').extractall('.')"
           ls -la js tools
+          wc -c js/audio.js tools/build_audio.py
 
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
@@ -74,10 +76,6 @@ jobs:
           mkdir -p lib
           [ -f lib/three.min.js ] || curl -fsSL --retry 4 --retry-delay 3 "https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js" -o lib/three.min.js
           [ -f lib/peerjs.min.js ] || curl -fsSL --retry 4 --retry-delay 3 "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" -o lib/peerjs.min.js
-          ls -la lib
-
-      - name: Copy runtime libraries from repo snapshot
-        run: |
           ls -la lib
 
       - name: Syntax check
