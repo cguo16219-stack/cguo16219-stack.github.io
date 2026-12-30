@@ -46,10 +46,50 @@ window.AUDIO = (function () {
   bgmEl.addEventListener('pause', notifyBgm);
   bgmEl.addEventListener('ended', notifyBgm);
 
+  // v34：背景音乐平滑渐变 —— 首页较饱满，对局更轻更缓；切换时先淡出再淡入
+  var bgmFadeTimer = null;
+  var bgmFadeActive = false;
+  var bgmSwitchSeq = 0;
+
+  function bgmTargetVol(key) {
+    var factor = (key || currentBgm) === 'bgm_menu' ? 0.68 : 0.55;
+    return clamp(settings.musicVol * factor, 0, 1);
+  }
+
+  function stopBgmFade() {
+    if (bgmFadeTimer) { clearInterval(bgmFadeTimer); bgmFadeTimer = null; }
+    bgmFadeActive = false;
+  }
+
+  function fadeBgmTo(target, ms, done) {
+    stopBgmFade();
+    target = clamp(target, 0, 1);
+    var from = clamp(bgmEl.volume, 0, 1);
+    if (ms <= 0 || Math.abs(target - from) < 0.002) {
+      bgmEl.volume = target;
+      if (done) done();
+      return;
+    }
+    var duration = Math.max(40, ms);
+    var startedAt = Date.now();
+    bgmFadeActive = true;
+    bgmFadeTimer = setInterval(function () {
+      // 用真实经过时间计算进度：即使主线程短暂卡顿（如切入 3D 场景），也能尽快追上目标音量
+      var t = Math.min(1, (Date.now() - startedAt) / duration);
+      var e = t * t * (3 - 2 * t); // smoothstep，淡入淡出更自然
+      bgmEl.volume = clamp(from + (target - from) * e, 0, 1);
+      if (t >= 1) {
+        stopBgmFade();
+        bgmEl.volume = target;
+        if (done) done();
+      }
+    }, 30);
+  }
+
   function applyMusicVol() {
-    // 首页大厅 BGM 稍微更饱满一点，对局 BGM 略收，避免盖过音效
-    var factor = currentBgm === 'bgm_menu' ? 0.68 : 0.55;
-    bgmEl.volume = clamp(settings.musicVol * factor, 0, 1);
+    // 音量滑块/开关调整：渐变过程中直接落到新目标，避免两个动画打架
+    stopBgmFade();
+    bgmEl.volume = settings.musicOn ? bgmTargetVol(currentBgm) : 0;
   }
 
   function safePlay() {
@@ -66,29 +106,66 @@ window.AUDIO = (function () {
 
   function setBgm(key) {
     if (!key) {
+      bgmSwitchSeq++;
+      stopBgmFade();
       currentBgm = null;
       bgmEl.pause();
       notifyBgm();
       return;
     }
     if (currentBgm === key) {
-      if (settings.musicOn) safePlay();
+      if (settings.musicOn) {
+        if (bgmEl.paused) {
+          bgmEl.volume = 0;
+          safePlay();
+          fadeBgmTo(bgmTargetVol(key), key === 'bgm_menu' ? 700 : 1100);
+        } else if (!bgmFadeActive) {
+          safePlay();
+        }
+      }
       return;
     }
     if (!DATA[key]) return;
-    currentBgm = key;
-    bgmEl.src = DATA[key];
-    try { bgmEl.currentTime = 0; } catch (e) { /* ignore */ }
-    applyMusicVol();
-    // 不依赖 unlocked 判断：若所在环境允许自动播放（如桌面端/客户端）立刻响起；被拦截时由首次手势的 unlock() 兜底重试
-    if (settings.musicOn) safePlay();
-    notifyBgm();
+    var seq = ++bgmSwitchSeq;
+    var oldPlaying = isPlaying();
+    var hasOld = !!currentBgm;
+    var switchNow = function () {
+      if (seq !== bgmSwitchSeq) return;
+      currentBgm = key;
+      bgmEl.src = DATA[key];
+      try { bgmEl.currentTime = 0; } catch (e) { /* ignore */ }
+      if (!settings.musicOn) {
+        stopBgmFade();
+        bgmEl.volume = 0;
+        notifyBgm();
+        return;
+      }
+      // 新曲目从 0 开始缓入；进入对局时渐变更长一些，让音乐更缓和
+      bgmEl.volume = 0;
+      safePlay();
+      fadeBgmTo(bgmTargetVol(key), key === 'bgm_game' ? 1300 : 900);
+      notifyBgm();
+    };
+    if (settings.musicOn && hasOld && oldPlaying) {
+      // 旧曲目先柔和淡出，再切换，避免突兀断切
+      fadeBgmTo(0, 420, switchNow);
+    } else {
+      switchNow();
+    }
   }
 
   function unlock() {
     if (unlocked) return;
     unlocked = true;
-    if (currentBgm && settings.musicOn) safePlay();
+    if (currentBgm && settings.musicOn) {
+      if (bgmEl.paused) {
+        bgmEl.volume = 0;
+        safePlay();
+        fadeBgmTo(bgmTargetVol(currentBgm), currentBgm === 'bgm_game' ? 1100 : 700);
+      } else {
+        safePlay();
+      }
+    }
     notifyBgm();
   }
 
@@ -388,8 +465,23 @@ window.AUDIO = (function () {
   function setMusicOn(on) {
     settings.musicOn = !!on;
     save();
-    if (settings.musicOn) { if (currentBgm) safePlay(); }
-    else bgmEl.pause();
+    if (settings.musicOn) {
+      if (currentBgm) {
+        if (bgmEl.paused) {
+          bgmEl.volume = 0;
+          safePlay();
+          fadeBgmTo(bgmTargetVol(currentBgm), currentBgm === 'bgm_game' ? 900 : 600);
+        } else {
+          stopBgmFade();
+          bgmEl.volume = bgmTargetVol(currentBgm);
+          safePlay();
+        }
+      }
+    } else {
+      stopBgmFade();
+      bgmEl.pause();
+      bgmEl.volume = 0;
+    }
     notifyBgm();
   }
 
