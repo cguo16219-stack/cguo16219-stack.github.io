@@ -423,9 +423,9 @@
     if (mode !== 'host' || !Array.isArray(path)) return;
     broadcast({ type: 'path', slot: slot, path: path });
   }
-  function sendModal(open, html) {
+  function sendModal(open, html, actorSlot) {
     if (mode !== 'host') return;
-    broadcast({ type: 'modal', open: !!open, html: String(html || '') });
+    broadcast({ type: 'modal', open: !!open, html: String(html || ''), actorSlot: (actorSlot == null ? null : Number(actorSlot)) });
   }
   function broadcastAmbulance(slot, fromTile, toTile, reason) {
     if (mode !== 'host') return;

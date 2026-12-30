@@ -37,6 +37,8 @@
     if (C.BOARD[_i].type === 'jail') JAIL_IDX = _i;
     if (C.BOARD[_i].type === 'hospital') HOSPITAL_IDX = _i;
   }
+  // v39：餐馆 / 旅馆营收部分反馈给建筑所属玩家（其余归小镇银行）
+  var BUILDING_REVENUE_SHARE = 0.7;
 
   var SCENE_READY = false;
   var state = null;            // 当前对局（null = 大厅）
@@ -56,6 +58,8 @@
   var roomBusy = false;
   var guestLockUntil = 0;
   var hostReplayAction = false;     // 房主替客人回放弹窗点击时为 true（只读守卫放行）
+  var modalActorSlot = null;        // v39：房主权威——当前弹窗操作者槽位（拍卖轮流竞价时覆盖 state.current；null 表示跟随 state.current）
+  var mirroredActorSlot = null;     // v39：客人端——房主同步弹窗时携带的当前操作者槽位
   var emoteCooldownUntil = {};     // 每名玩家在本机上的表情冷却截止时间
   var emoteBubbles = [];           // 地图内正在显示的表情气泡
   var emoteTimer = 0;
@@ -107,6 +111,10 @@
     },
     zoomBy: function (f) { if (SCENE_READY) { try { window.Scene3D.zoomBy(f); } catch (e) { /* ignore */ } } },
     resetZoom: function () { if (SCENE_READY) { try { window.Scene3D.resetZoom(); } catch (e) { /* ignore */ } } },
+    focusToken: function (idx, zoom) {
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.focusToken !== 'function') return false;
+      try { return !!window.Scene3D.focusToken(idx, { zoom: zoom }); } catch (e) { console.error(e); return false; }
+    },
     setMine: function (tileIdx, ownerPid) {
       if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.setMine !== 'function') return;
       try {
@@ -620,21 +628,24 @@
       if (state.settings && state.settings.timed && state.timerEnd) chip.classList.remove('hidden');
       else chip.classList.add('hidden');
     }
-    // 联机：其他玩家回合时在界面正上方提示「玩家X 正在操作…」
-    var acting = $('mp-acting'), actingTxt = $('mp-acting-text');
-    if (acting) {
-      var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
-      var isOther = onlineNow && !state.over && state.current >= 0 && state.current !== ONLINE.getMySlot() && p && !p.bankrupt;
-      if (isOther) {
-        if (actingTxt) actingTxt.textContent = p.name + ' 正在操作…';
-        acting.classList.remove('hidden');
-      } else {
-        acting.classList.add('hidden');
-      }
-    }
+    updateActingChip();
     updateTimerText();
     refreshModalReadOnly();
     syncOnline();
+  }
+  function updateActingChip() {
+    var acting = $('mp-acting'), actingTxt = $('mp-acting-text');
+    if (!acting) return;
+    var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
+    var actSlot = currentActorSlot();
+    var ap = (state && state.players) ? state.players[actSlot] : null;
+    var isOther = !!(onlineNow && state && !state.over && actSlot >= 0 && actSlot !== ONLINE.getMySlot() && ap && !ap.bankrupt);
+    if (isOther) {
+      if (actingTxt) actingTxt.textContent = ap.name + ' 正在操作…';
+      acting.classList.remove('hidden');
+    } else {
+      acting.classList.add('hidden');
+    }
   }
   function updateTimerText() {
     if (!state || !state.timerEnd) return;
@@ -897,9 +908,16 @@
   /* ============================================================
      弹窗内核
      ============================================================ */
+  function currentActorSlot() {
+    if (ONLINE && ONLINE.isOnline && ONLINE.isOnline() && state) {
+      if (ONLINE.isHost && ONLINE.isHost() && modalActorSlot != null) return modalActorSlot;
+      if (ONLINE.isGuest && ONLINE.isGuest() && mirroredActorSlot != null) return mirroredActorSlot;
+    }
+    return state ? state.current : 0;
+  }
   function isOnlineNonOperator() {
     if (!ONLINE || !ONLINE.isOnline || !ONLINE.isOnline() || !state || state.over) return false;
-    return state.current !== ONLINE.getMySlot();
+    return currentActorSlot() !== ONLINE.getMySlot();
   }
   // 联机非操作玩家：弹窗内容照常显示，但隐藏所有按钮 / 输入框并提示「等待 X 操作」
   function refreshModalReadOnly() {
@@ -908,10 +926,10 @@
     if (!root) return;
     var wait = !!(isOnlineNonOperator() && !root.classList.contains('hidden'));
     root.classList.toggle('modal-waiting', wait);
-    // 其他玩家回合的只读弹窗期间，把 HUD 提到弹窗遮罩之上，保证规则/设置/表情等仍可点击
+    // v39：只读弹窗期间让操作弹窗盖在普通 HUD 之上，仅顶栏规则/设置浮在遮罩上保持可操作
     document.body.classList.toggle('modal-waiting-active', wait);
     if (wait) {
-      var p = state.players[state.current];
+      var p = state.players[currentActorSlot()];
       var name = p ? p.name : '其他玩家';
       if (banner) {
         banner.textContent = '等待 ' + name + ' 操作…';
@@ -920,6 +938,7 @@
     } else if (banner) {
       banner.classList.add('hidden');
     }
+    updateActingChip();
   }
   function openModalShell(html, opts) {
     opts = opts || {};
@@ -1571,15 +1590,26 @@
     }
     p.cash -= amount;
     var cred = (creditorId != null) ? state.players[creditorId] : null;
-    if (cred) cred.cash += amount;
+    var ownerShare = 1;
+    if (cred && meta.ownerShare != null) {
+      ownerShare = Number(meta.ownerShare);
+      if (!isFinite(ownerShare)) ownerShare = 1;
+      ownerShare = Math.max(0, Math.min(1, ownerShare));
+    }
+    var credGain = cred ? Math.round(amount * ownerShare) : 0;
+    if (cred) cred.cash += credGain;
     if (window.AUDIO) AUDIO.sfx('rent');
     renderPlayersPanel();
     flashCash(payerId, -amount);
-    if (cred) flashCash(cred.id, amount);
+    if (cred && credGain > 0) flashCash(cred.id, credGain);
     if (!meta.silent) {
       var msg;
       if (meta.kind === 'rent') {
-        msg = p.name + ' 支付 ' + (meta.cityName || '过路费') + ' ¥' + fmt(amount) + (cred ? ' 给 ' + cred.name : '');
+        if (cred && credGain !== amount) {
+          msg = p.name + ' 支付 ' + (meta.cityName || '过路费') + ' ¥' + fmt(amount) + '，' + cred.name + ' 获得营收分成 ¥' + fmt(credGain) + '（' + Math.round(ownerShare * 100) + '%），其余 ¥' + fmt(amount - credGain) + ' 归小镇银行';
+        } else {
+          msg = p.name + ' 支付 ' + (meta.cityName || '过路费') + ' ¥' + fmt(amount) + (cred ? ' 给 ' + cred.name : '');
+        }
       } else if (meta.kind === 'tax') {
         msg = p.name + ' 缴纳 ' + (meta.label || '税金') + ' ¥' + fmt(amount);
       } else if (meta.kind === 'fine') {
@@ -2092,6 +2122,16 @@
   }
 
   async function runAuction(tileIdx, declinerIdx) {
+    if (ONLINE && ONLINE.isHost && ONLINE.isHost()) modalActorSlot = null;
+    try {
+      await runAuctionFlow(tileIdx, declinerIdx);
+    } finally {
+      modalActorSlot = null;
+      if (ONLINE && ONLINE.isHost && ONLINE.isHost()) scheduleModalMirror();
+    }
+  }
+
+  async function runAuctionFlow(tileIdx, declinerIdx) {
     var city = C.BOARD[tileIdx].city;
     var base = Math.round(city.price * C.auctionBaseRate / 10) * 10;
     var order = [];
@@ -2153,6 +2193,7 @@
       }
       if (liquidationValue(bidder) > 0) btns.push({ label: '筹钱', value: 'manage', cls: 'btn-ghost' });
       btns.push({ label: '放弃', value: 'pass', cls: 'btn-ghost' });
+      modalActorSlot = bidder;
       var res = await showModal({
         kicker: '公开拍卖 · 轮流加价',
         title: '轮到 ' + bp.name + ' 出价',
@@ -2195,6 +2236,7 @@
       var lastId = queue[0];
       var lp = state.players[lastId];
       if (!lp.blocked && lp.cash >= base) {
+        modalActorSlot = lastId;
         var take = await showModal({
           kicker: '公开拍卖',
           title: '只剩你一个人了',
@@ -2206,6 +2248,7 @@
       }
       if (leader == null) { toast('无人出价，' + city.name + ' 流拍', 'info'); return; }
     }
+    modalActorSlot = null;
     var winner = state.players[leader];
     if (winner.cash < bid) bid = winner.cash;
     winner.cash -= bid;
@@ -2223,7 +2266,9 @@
     if (punishEnabled()) {
       for (var li = 0; li < losers.length; li++) {
         if (state.over) return;
+        modalActorSlot = losers[li];
         await triggerPunishment(losers[li], 'small', { reason: '拍卖竞价落败（' + city.name + '）' });
+        modalActorSlot = null;
       }
     }
   }
@@ -2825,12 +2870,13 @@
         title: dh.d1 + ' + ' + dh.d2 + ' = ' + totalH + ' 点',
         sub: stay ? '≤ 6 点：被留宿一晚' : '> 6 点：顺利过关',
         body: '<div class="dice-result ' + (stay ? 'low' : 'high') + '"><b class="big">' + dh.d1 + ' + ' + dh.d2 + ' = ' + totalH + '</b>' +
-          (stay ? '点数和 ≤ 6：' + esc(p.name) + ' 被旅馆老板热情留下多住一晚，<b>下回合休息一次</b>，并支付过路费 ¥' + fmt(toll) + '。' : '点数和 &gt; 6：只支付过路费 ¥' + fmt(toll) + '，下回合正常行动。') + '</div>',
+          (stay ? '点数和 ≤ 6：' + esc(p.name) + ' 被旅馆老板热情留下多住一晚，<b>下回合休息一次</b>，并支付过路费 ¥' + fmt(toll) + '。' : '点数和 &gt; 6：只支付过路费 ¥' + fmt(toll) + '，下回合正常行动。') +
+          '<br><small>旅馆营收的 ' + Math.round(BUILDING_REVENUE_SHARE * 100) + '%（约 ¥' + fmt(Math.round(toll * BUILDING_REVENUE_SHARE)) + '）将反馈给 ' + esc(owner.name) + '，其余归小镇银行。</small></div>',
         buttons: [{ label: '知道了', value: 'ok', cls: 'btn-primary grow' }]
       });
       if (state.over || p.bankrupt) return;
       if (await promptUseFreeRent(idx, toll, city.name + ' · 旅馆 Lv.' + lvOther)) { renderPlayersPanel(); return; }
-      await payTo(idx, toll, t.owner, { kind: 'rent', tileIdx: tileIdx, cityName: city.name + '·旅馆 Lv.' + lvOther });
+      await payTo(idx, toll, t.owner, { kind: 'rent', tileIdx: tileIdx, cityName: city.name + '·旅馆 Lv.' + lvOther, ownerShare: BUILDING_REVENUE_SHARE });
       renderPlayersPanel();
     } else if (b === 'research') {
       var tollR = C.tollFor(city, 'research', 0, lvOther);
@@ -2862,12 +2908,12 @@
         sub: '基础餐费 ¥' + fmt(base) + ' × ' + mult + ' = ¥' + fmt(fee),
         body: tierGridHtml(totalR) +
           '<div class="dice-result ' + (mult >= C.buildings.restaurant.tiers[2].mult ? 'low' : 'high') + '"><b class="big">' + dr.d1 + ' + ' + dr.d2 + ' = ' + totalR + '</b>' +
-          '本次餐费倍率 ×' + mult + '，' + esc(p.name) + ' 需支付 <b>¥' + fmt(fee) + '</b> 给 ' + esc(owner.name) + '。</div>',
+          '本次餐费倍率 ×' + mult + '，' + esc(p.name) + ' 需支付 <b>¥' + fmt(fee) + '</b>。其中 ¥' + fmt(Math.round(fee * BUILDING_REVENUE_SHARE)) + '（' + Math.round(BUILDING_REVENUE_SHARE * 100) + '%）作为营收分成反馈给 ' + esc(owner.name) + '，其余 ¥' + fmt(fee - Math.round(fee * BUILDING_REVENUE_SHARE)) + ' 归小镇银行。</div>',
         buttons: [{ label: '支付 ¥' + fmt(fee), value: 'pay', cls: 'btn-primary grow' }]
       });
       if (state.over || p.bankrupt) return;
       if (await promptUseFreeRent(idx, fee, city.name + ' · 餐馆 Lv.' + lvOther)) { renderPlayersPanel(); return; }
-      await payTo(idx, fee, t.owner, { kind: 'rent', tileIdx: tileIdx, cityName: city.name + '·餐馆 Lv.' + lvOther });
+      await payTo(idx, fee, t.owner, { kind: 'rent', tileIdx: tileIdx, cityName: city.name + '·餐馆 Lv.' + lvOther, ownerShare: BUILDING_REVENUE_SHARE });
       renderPlayersPanel();
     } else {
       var rentX = city.tolls.base;
@@ -3406,6 +3452,8 @@
     sceneTransitionTimer = setTimeout(function () { el.classList.remove('active'); }, 1020);
   }
   function enterGameView() {
+    modalActorSlot = null;
+    mirroredActorSlot = null;
     $('lobby').classList.add('hidden');
     $('hud').classList.remove('hidden');
     $('endscreen').classList.add('hidden');
@@ -4206,8 +4254,9 @@
     renderAll();
     renderLogDock();
     refreshModalReadOnly();
-    var p = state.players[state.current];
-    if (p) setStatus(state.current === ONLINE.getMySlot() ? ('轮到 ' + p.name + ' 掷骰子') : ('等待 ' + p.name + ' 操作…'));
+    var actSlot = currentActorSlot();
+    var actP = state.players[actSlot];
+    if (actP) setStatus(actSlot === ONLINE.getMySlot() ? ('轮到 ' + actP.name + ' 掷骰子') : ('等待 ' + actP.name + ' 操作…'));
     updateButtons();
   }
 
@@ -4227,6 +4276,7 @@
   function handleHostIntent(payload) {
     if (!ONLINE || !ONLINE.isHost() || !state || state.over || !payload) return;
     if (payload.slot !== state.current) return;
+    if (modalActorSlot != null) return;
     if (busy || modalOpen) return;
     var a = payload.action;
     if (a === 'roll') { if (state.stage === 'roll') onRollClick(); }
@@ -4261,7 +4311,7 @@
   }
   function handleHostModalAction(payload) {
     if (!ONLINE || !ONLINE.isHost() || !payload || !Array.isArray(payload.path)) return;
-    if (!state || state.over || payload.slot !== state.current) return;
+    if (!state || state.over || payload.slot !== currentActorSlot()) return;
     var root = $('modal-root');
     if (!root || root.classList.contains('hidden')) return;
     var el = resolvePath(root, payload.path);
@@ -4273,7 +4323,7 @@
   }
   function handleHostModalInput(payload) {
     if (!ONLINE || !ONLINE.isHost() || !payload || !Array.isArray(payload.path)) return;
-    if (!state || state.over || payload.slot !== state.current) return;
+    if (!state || state.over || payload.slot !== currentActorSlot()) return;
     var root = $('modal-root');
     if (!root || root.classList.contains('hidden')) return;
     var el = resolvePath(root, payload.path);
@@ -4293,12 +4343,20 @@
     var root = $('modal-root');
     if (!root) return;
     if (payload.open) {
-      if (!root.classList.contains('hidden') && root.innerHTML === payload.html) return;
+      var nextActor = (payload.actorSlot != null && isFinite(Number(payload.actorSlot))) ? Number(payload.actorSlot) : null;
+      var actorChanged = mirroredActorSlot !== nextActor;
+      mirroredActorSlot = nextActor;
+      if (!root.classList.contains('hidden') && root.innerHTML === payload.html) {
+        if (actorChanged) { refreshModalReadOnly(); updateButtons(); }
+        return;
+      }
       root.innerHTML = payload.html;
       root.classList.remove('hidden');
     } else {
+      mirroredActorSlot = null;
       if (root.classList.contains('hidden') && !root.innerHTML) {
         modalOpen = activeLocalModal;
+        refreshModalReadOnly();
         updateButtons();
         return;
       }
@@ -4316,7 +4374,8 @@
       if (!ONLINE || !ONLINE.isHost() || !state) return;
       var root = $('modal-root');
       if (!root) return;
-      ONLINE.sendModal(!root.classList.contains('hidden'), root.innerHTML);
+      var open = !root.classList.contains('hidden');
+      ONLINE.sendModal(open, root.innerHTML, open ? currentActorSlot() : null);
     }, 18);
   }
   function initModalMirror() {
@@ -4622,11 +4681,19 @@
     if ($('btn-items')) $('btn-items').addEventListener('click', onItemsClick);
     $('btn-assets').addEventListener('click', onAssetsClick);
     $('btn-trade').addEventListener('click', onTradeClick);
-    // 视角缩放按钮
-    var zi = $('btn-zoom-in'), zo = $('btn-zoom-out'), zr = $('btn-zoom-reset');
+    // 视角控制按钮
+    var zi = $('btn-zoom-in'), zo = $('btn-zoom-out'), zr = $('btn-zoom-reset'), zl = $('btn-locate-self');
     if (zi) zi.addEventListener('click', function () { SC.zoomBy(1.18); });
     if (zo) zo.addEventListener('click', function () { SC.zoomBy(1 / 1.18); });
     if (zr) zr.addEventListener('click', function () { SC.resetZoom(); });
+    if (zl) zl.addEventListener('click', function () {
+      if (!state || state.over) return;
+      var onlineNow = !!(ONLINE && ONLINE.isOnline && ONLINE.isOnline());
+      var slot = onlineNow ? ONLINE.getMySlot() : state.current;
+      if (slot < 0 || !state.players[slot] || state.players[slot].bankrupt) { toast('当前没有可定位的角色', 'info'); return; }
+      var ok = SC.focusToken(slot, 1.85);
+      if (!ok) toast('暂时无法定位你的角色，请稍后再试', 'info');
+    });
     $('btn-rules').addEventListener('click', function () { openRulesModal(); });
     $('btn-settings').addEventListener('click', function () { openSettingsModal(); });
     $('btn-music').addEventListener('click', function () { AUDIO.setMusicOn(!AUDIO.settings.musicOn); updateAudioButtons(); });

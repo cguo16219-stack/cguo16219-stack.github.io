@@ -4575,6 +4575,40 @@ window.Scene3D = (function () {
     targetAz = CAM_AZ; targetElev = CAM_ELEV;   // 重置视角按钮同时把旋转角度恢复为初始方位
   }
   function getZoom() { return targetZoom; }
+  // v39：定位自己位置——把当前玩家棋子所在世界坐标换算成平移量，平滑居中到安全取景框；可选自动拉近
+  function focusToken(idx, opts) {
+    var tok = tokens[idx];
+    if (!tok || !tok.group || tok.hidden) return false;
+    if (!CAM_TARGET) return false;
+    var wp = new THREE.Vector3();
+    tok.group.getWorldPosition(wp);
+    updatePanAxes(viewAz);
+    var dx = wp.x - CAM_TARGET.x, dz = wp.z - CAM_TARGET.z;
+    var r = dx * PAN_RIGHT.x + dz * PAN_RIGHT.z;
+    var f = dx * PAN_FWD.x + dz * PAN_FWD.z;
+    var wantZoom = targetZoom;
+    if (opts && opts.zoom != null) {
+      var z = opts.zoom === true ? Math.max(targetZoom, 1.85) : Number(opts.zoom);
+      if (isFinite(z)) { z = clamp(z, ZOOM_MIN, ZOOM_MAX); wantZoom = z; }
+    }
+    // 安全取景框与相机 viewOffset 轴心存在偏移：直接 lookAt 棋子会落在偏移轴心（偏屏幕上方），
+    // 这里按最终缩放下的“像素→世界”比例，把目标点再平移 (安全框中心 - 轴心) 对应的屏幕距离，使角色真正居中。
+    if (fitDist && fitH && fitSafe.right > fitSafe.left && fitSafe.bottom > fitSafe.top) {
+      var axisX = fitW / 2 + fitShiftX * fitW / 2;
+      var axisY = fitH / 2 - fitShiftY * fitH / 2;
+      var dPxX = (fitSafe.left + fitSafe.right) / 2 - axisX;
+      var dPxY = (fitSafe.top + fitSafe.bottom) / 2 - axisY;
+      var kPx = 2 * (fitDist / wantZoom) * Math.tan(CAM_FOV * Math.PI / 360) / fitH;
+      r -= dPxX * kPx;
+      f += dPxY * kPx / Math.max(0.25, Math.sin(viewElev));
+    }
+    setPan(r, f, false);
+    if (opts && opts.zoom != null) {
+      var z2 = opts.zoom === true ? Math.max(targetZoom, 1.85) : Number(opts.zoom);
+      if (isFinite(z2)) setZoom(z2);
+    }
+    return true;
+  }
 
   function resize() {
     if (!renderer || !stage) return;
@@ -5563,6 +5597,7 @@ window.Scene3D = (function () {
     panByScreen: panByScreen,
     setPan: setPan,
     getPan: getPan,
+    focusToken: focusToken,
     TILE_TOP: TILE_TOP,
     getIdleDebug: function () {
       return tokens.map(function (t, i) {

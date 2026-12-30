@@ -97,6 +97,8 @@ body.mode-game .stage-zoom { display: flex; }
 .stage-zoom button:hover { background: #fffdf5; transform: translateY(-1px); box-shadow: 0 11px 24px rgba(6, 38, 48, 0.26); }
 .stage-zoom button:active { transform: translateY(1px) scale(0.95); }
 .stage-zoom svg { width: 20px; height: 20px; fill: none; stroke: currentColor; stroke-width: 2.4; stroke-linecap: round; stroke-linejoin: round; }
+#btn-locate-self { color: #147a6c; }
+#btn-locate-self:hover { color: #0f6559; }
 
 /* ---------- 通用按钮 ---------- */
 .btn {
@@ -666,8 +668,10 @@ body.mode-game .stage-zoom { display: flex; }
 
 /* ---------- 对局 HUD ---------- */
 #hud { position: fixed; inset: 0; z-index: 10; pointer-events: none; }
-/* 其他玩家回合的只读弹窗打开时，让顶栏（规则/设置）、表情、播报等 HUD 浮在遮罩之上仍可操作 */
-body.modal-waiting-active #hud { z-index: 101; }
+/* v39：联机只读弹窗时，操作弹窗整体盖在玩家面板/底栏等 HUD 之上；
+   仅顶栏（规则/设置/音乐/音效）保持浮在弹窗遮罩之上可操作。 */
+body.modal-waiting-active #hud { display: contents; }
+body.modal-waiting-active #topbar { z-index: 105; }
 #topbar {
   position: fixed; top: 0; left: 0; right: 0; height: 62px;
   display: flex; align-items: center; justify-content: space-between;
