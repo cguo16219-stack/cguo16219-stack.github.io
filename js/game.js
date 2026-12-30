@@ -114,6 +114,16 @@
         window.Scene3D.setMine(tileIdx, ownerPid, color);
       } catch (e) { /* ignore */ }
     },
+    playTaxStamp: function (idx, amount, label) {
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.playTaxStamp !== 'function') return sleep(1200);
+      try { return Promise.resolve(window.Scene3D.playTaxStamp(idx, { amount: amount, label: label })); }
+      catch (e) { console.error(e); return Promise.resolve(); }
+    },
+    prewarmTaxStamp: function () {
+      // 收税提示展示期间先预热税章模型与贴图，避免提示关闭后的第一帧卡顿
+      if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.prewarmTaxStamp !== 'function') return;
+      try { window.Scene3D.prewarmTaxStamp(); } catch (e) { /* ignore */ }
+    },
     explodeMine: function (tileIdx) {
       if (!SCENE_READY || !window.Scene3D || typeof window.Scene3D.explodeMine !== 'function') return null;
       try { return window.Scene3D.explodeMine(tileIdx); } catch (e) { console.error(e); return null; }
@@ -831,6 +841,16 @@
   // 遥控骰：若玩家设定了 forceRoll，则两枚骰子凑出指定总点数后清除
   function pickRollValues() {
     var p = state && state.players ? state.players[state.current] : null;
+    // 调试版（debug.html）专属钩子：可在掷骰前指定两枚骰子点数；正常 index.html 不会注入该钩子
+    if (window.__DEBUG_VERSION__ === true && typeof window.__DEBUG_DICE_PICK__ === 'function') {
+      try {
+        var dbg = window.__DEBUG_DICE_PICK__();
+        if (dbg && dbg.d1 >= 1 && dbg.d1 <= 6 && dbg.d2 >= 1 && dbg.d2 <= 6) {
+          if (p) p.forceRoll = null;
+          return { d1: Math.floor(dbg.d1), d2: Math.floor(dbg.d2) };
+        }
+      } catch (e) { /* ignore debug hook error */ }
+    }
     if (p && p.forceRoll != null) {
       var sum = clampInt(p.forceRoll, 2, 12, 7);
       p.forceRoll = null;
@@ -996,7 +1016,7 @@
       var card = openModalShell(
         '<div class="m-head"><h3 class="m-title">' + opts.title + '</h3></div>' +
         '<div class="m-body"><label class="field-label">' + opts.label +
-        '<input id="num-input" class="num-input" type="number" inputmode="numeric" min="' + opts.min + '" max="' + opts.max + '" step="10" value="' + (opts.value != null ? opts.value : '') + '" placeholder="' + (opts.placeholder || '') + '"></label>' +
+        '<input id="num-input" class="num-input" type="number" inputmode="numeric" min="' + opts.min + '" max="' + opts.max + '" step="' + (opts.step != null ? opts.step : 1) + '" value="' + (opts.value != null ? opts.value : '') + '" placeholder="' + (opts.placeholder || '') + '"></label>' +
         '<p class="m-note">' + (opts.note || '') + '</p><div class="num-err" id="num-err"></div></div>' +
         '<div class="m-actions"><button class="btn btn-ghost" data-act="cancel">取消</button><button class="btn btn-primary" data-act="ok">确定</button></div>'
       );
@@ -1019,7 +1039,17 @@
         else if (b.getAttribute('data-act') === 'ok') submit();
       });
       input.addEventListener('keydown', function (ev) {
-        if (ev.key === 'Enter') { ev.preventDefault(); submit(); }
+        if (ev.key === 'Enter') { ev.preventDefault(); submit(); return; }
+        if (ev.key === 'ArrowUp' || ev.key === 'ArrowDown') {
+          ev.preventDefault();
+          var step = Number(opts.step) || 1;
+          var cur = Number(input.value);
+          if (!isFinite(cur)) cur = opts.value != null ? Number(opts.value) : opts.min;
+          cur += (ev.key === 'ArrowUp' ? step : -step);
+          cur = Math.max(opts.min, Math.min(opts.max, cur));
+          input.value = String(cur);
+          err.textContent = '';
+        }
       });
     });
   }
@@ -1085,7 +1115,7 @@
     box.classList.toggle('off', !on);
     if (txt) {
       var label = !on ? '背景音乐已关闭 · 可在「设置与音效」中开启'
-        : (playing ? '背景音乐播放中' : '轻触屏幕 · 开启背景音乐');
+        : (playing ? '背景音乐播放中' : '背景音乐自动播放中…');
       if (txt.textContent !== label) txt.textContent = label;
     }
   }
@@ -2144,7 +2174,7 @@
         var v = await promptNumber({
           title: '自定义出价',
           label: bp.name + ' 的出价（整数，¥' + fmt(minV) + ' ~ ¥' + fmt(maxV) + '）',
-          min: minV, max: maxV, value: minV,
+          min: minV, max: maxV, value: minV, step: 10,
           note: leader != null ? ('必须高于当前最高价 ¥' + fmt(bid) + '，也可以直接点「+100 / +500」快捷加价。') : '不低于底价即可。'
         });
         if (v == null) continue;
@@ -2874,7 +2904,16 @@
     if (!tile) return;
     if (tile.type === 'property') await handlePropertyLanding(idx, p.pos);
     else if (tile.type === 'tax') {
-      await payTo(idx, tile.amount, null, { kind: 'tax', label: tile.name });
+      // 先等收税提示页结束（payTo 内部会等待提示关闭），再触发“大税章压扁→回弹”演出
+      // 提示出现后趁玩家阅读时预热税章资源，保证提示关闭后立刻顺畅落章
+      setTimeout(function () { if (SC && SC.prewarmTaxStamp) SC.prewarmTaxStamp(); }, 80);
+      var taxRes = await payTo(idx, tile.amount, null, { kind: 'tax', label: tile.name });
+      if (state && !state.over && p && !p.bankrupt && taxRes !== 'bankrupt') {
+        if (ONLINE && ONLINE.isHost && ONLINE.isHost() && ONLINE.broadcastFx) {
+          try { ONLINE.broadcastFx('taxstamp', { slot: idx, tile: p.pos }); } catch (e2) { /* ignore */ }
+        }
+        await SC.playTaxStamp(idx, tile.amount, tile.name);
+      }
     }
     else if (tile.type === 'chance') await drawCard(idx, 'chance');
     else if (tile.type === 'fate') await drawCard(idx, 'fate');
@@ -3729,7 +3768,7 @@
       var v = await promptNumber({
         title: '遥控骰 · 指定点数',
         label: esc(p.name) + ' 下一次掷骰的总点数（2 ~ 12）',
-        min: 2, max: 12, value: 7,
+        min: 2, max: 12, value: 7, step: 1,
         note: '使用后，下一次掷骰的两枚骰子会自动凑出这个总点数（骰子动画照常滚动后停下）。'
       });
       if (v == null) return false;
@@ -4422,6 +4461,17 @@
             SC.explodeMine(mt);
             if (window.AUDIO) AUDIO.sfx('bomb');
           }
+        } else if (msg.kind === 'taxstamp') {
+          var tslot = Number(msg.slot);
+          if (isFinite(tslot)) {
+            // 客人端也等自己的收税提示页关掉后再落章，体验与房主端一致
+            (function (slotId) { setTimeout(function () { if (SC && SC.prewarmTaxStamp) SC.prewarmTaxStamp(); }, 60); })(tslot);
+            (function waitGuestNotice(tries) {
+              if (!state || state.over) return;
+              if (noticeBusy() && tries < 120) { setTimeout(function () { waitGuestNotice(tries + 1); }, 180); return; }
+              SC.playTaxStamp(tslot, 0, '');
+            })(0);
+          }
         }
       },
       ambulance: function (msg) {
@@ -4611,6 +4661,10 @@
   }
 
   function initApp() {
+    if (window.AUDIO) {
+      AUDIO.setBgm('bgm_menu');
+      if (AUDIO.onBgmChange) AUDIO.onBgmChange(syncHomeMusic);
+    }
     loadVisualSettings();
     applyVisualSettings();
     loadDraftSettings();
@@ -4626,10 +4680,6 @@
     updateContinueButton();
     updateAudioButtons();
     updateButtons();
-    if (window.AUDIO) {
-      AUDIO.setBgm('bgm_menu');
-      if (AUDIO.onBgmChange) AUDIO.onBgmChange(syncHomeMusic);
-    }
     syncHomeMusic();
     setInterval(syncHomeMusic, 600);
     setInterval(tick, 400);

@@ -22,10 +22,17 @@ window.AUDIO = (function () {
   var bgmEl = new Audio();
   bgmEl.loop = true;
   bgmEl.preload = 'auto';
+  bgmEl.playsInline = true;
+  try {
+    bgmEl.setAttribute('playsinline', '');
+    bgmEl.setAttribute('webkit-playsinline', '');
+  } catch (e) { /* ignore */ }
 
   var currentBgm = null;
   var unlocked = false;
   var bgmListeners = [];
+  var bgmAutoRetryTimer = null;
+  var bgmAutoRetryCount = 0;
 
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
 
@@ -42,9 +49,15 @@ window.AUDIO = (function () {
       try { bgmListeners[i](); } catch (e) { /* ignore */ }
     }
   }
-  bgmEl.addEventListener('playing', notifyBgm);
+  bgmEl.addEventListener('playing', function () {
+    bgmAutoRetryCount = 0;
+    if (bgmAutoRetryTimer) { clearTimeout(bgmAutoRetryTimer); bgmAutoRetryTimer = null; }
+    notifyBgm();
+  });
   bgmEl.addEventListener('pause', notifyBgm);
   bgmEl.addEventListener('ended', notifyBgm);
+  bgmEl.addEventListener('loadeddata', autoStartCurrentBgm);
+  bgmEl.addEventListener('canplay', autoStartCurrentBgm);
 
   // v34：背景音乐平滑渐变 —— 首页较饱满，对局更轻更缓；切换时先淡出再淡入
   var bgmFadeTimer = null;
@@ -92,21 +105,41 @@ window.AUDIO = (function () {
     bgmEl.volume = settings.musicOn ? bgmTargetVol(currentBgm) : 0;
   }
 
+  function autoStartCurrentBgm() {
+    if (!currentBgm || !settings.musicOn || !bgmEl.paused) return;
+    if (document.hidden) return;
+    safePlay();
+  }
+
+  function scheduleBgmAutoRetry() {
+    if (bgmAutoRetryTimer) return;
+    if (bgmAutoRetryCount >= 8) return;
+    var delays = [120, 280, 520, 900, 1500, 2400, 3600, 5000];
+    var delay = delays[Math.min(bgmAutoRetryCount, delays.length - 1)];
+    bgmAutoRetryCount++;
+    bgmAutoRetryTimer = setTimeout(function () {
+      bgmAutoRetryTimer = null;
+      if (currentBgm && settings.musicOn && bgmEl.paused && !document.hidden) safePlay();
+    }, delay);
+  }
+
   function safePlay() {
     if (!currentBgm || !settings.musicOn) return;
     try {
       var p = bgmEl.play();
       if (p && p.then) {
-        p.then(notifyBgm, function () { notifyBgm(); /* autoplay blocked, unlock() / 下次手势再试 */ });
+        p.then(notifyBgm, function () { notifyBgm(); scheduleBgmAutoRetry(); /* 自动播放受限时自动重试，并在首次手势 / 微信桥就绪时恢复 */ });
       } else {
         notifyBgm();
       }
-    } catch (e) { /* ignore */ }
+    } catch (e) { scheduleBgmAutoRetry(); }
   }
 
   function setBgm(key) {
     if (!key) {
       bgmSwitchSeq++;
+      if (bgmAutoRetryTimer) { clearTimeout(bgmAutoRetryTimer); bgmAutoRetryTimer = null; }
+      bgmAutoRetryCount = 0;
       stopBgmFade();
       currentBgm = null;
       bgmEl.pause();
@@ -120,13 +153,15 @@ window.AUDIO = (function () {
           safePlay();
           fadeBgmTo(bgmTargetVol(key), key === 'bgm_menu' ? 700 : 1100);
         } else if (!bgmFadeActive) {
-          safePlay();
+          notifyBgm();
         }
       }
       return;
     }
     if (!DATA[key]) return;
     var seq = ++bgmSwitchSeq;
+    if (bgmAutoRetryTimer) { clearTimeout(bgmAutoRetryTimer); bgmAutoRetryTimer = null; }
+    bgmAutoRetryCount = 0;
     var oldPlaying = isPlaying();
     var hasOld = !!currentBgm;
     var switchNow = function () {
@@ -154,9 +189,7 @@ window.AUDIO = (function () {
     }
   }
 
-  function unlock() {
-    if (unlocked) return;
-    unlocked = true;
+  function resumeBgmNow() {
     if (currentBgm && settings.musicOn) {
       if (bgmEl.paused) {
         bgmEl.volume = 0;
@@ -167,6 +200,12 @@ window.AUDIO = (function () {
       }
     }
     notifyBgm();
+  }
+
+  function unlock() {
+    if (unlocked) return;
+    unlocked = true;
+    resumeBgmNow();
   }
 
   // 小声、略带沮丧的扣钱音效：柔和的小三度下行“叹气”双音（无清脆金属高频），不刺耳也不抢戏
@@ -250,6 +289,50 @@ window.AUDIO = (function () {
       ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.4);
       src.connect(flt); flt.connect(ng); ng.connect(ctx.destination);
       src.start(now);
+    } catch (e) { /* ignore */ }
+  }
+  // v36 大税章盖章声：厚实但克制的低频“咚” + 短促印泥拍击 + 极轻金属余韵
+  function playTaxStamp() {
+    try {
+      var ctx = synthCtx(); if (!ctx) return;
+      var now = ctx.currentTime;
+      var vol = clamp(settings.sfxVol * 0.28, 0, 0.34);
+      if (vol <= 0) return;
+      var osc = ctx.createOscillator(), g = ctx.createGain();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(150, now);
+      osc.frequency.exponentialRampToValueAtTime(52, now + 0.22);
+      g.gain.setValueAtTime(0.0001, now);
+      g.gain.linearRampToValueAtTime(vol, now + 0.008);
+      g.gain.exponentialRampToValueAtTime(0.0001, now + 0.34);
+      osc.connect(g); g.connect(ctx.destination);
+      osc.start(now); osc.stop(now + 0.36);
+
+      var len = Math.floor(ctx.sampleRate * 0.14);
+      var buf = ctx.createBuffer(1, len, ctx.sampleRate);
+      var d = buf.getChannelData(0);
+      for (var i = 0; i < len; i++) d[i] = (Math.random() * 2 - 1) * Math.pow(1 - i / len, 2.4);
+      var src = ctx.createBufferSource(); src.buffer = buf;
+      var flt = ctx.createBiquadFilter();
+      flt.type = 'bandpass';
+      flt.frequency.setValueAtTime(720, now);
+      flt.Q.setValueAtTime(0.65, now);
+      var ng = ctx.createGain();
+      ng.gain.setValueAtTime(0.0001, now);
+      ng.gain.linearRampToValueAtTime(vol * 0.52, now + 0.006);
+      ng.gain.exponentialRampToValueAtTime(0.0001, now + 0.15);
+      src.connect(flt); flt.connect(ng); ng.connect(ctx.destination);
+      src.start(now);
+
+      var osc2 = ctx.createOscillator(), g2 = ctx.createGain();
+      osc2.type = 'triangle';
+      osc2.frequency.setValueAtTime(540, now + 0.01);
+      osc2.frequency.exponentialRampToValueAtTime(310, now + 0.10);
+      g2.gain.setValueAtTime(0.0001, now + 0.01);
+      g2.gain.linearRampToValueAtTime(vol * 0.16, now + 0.02);
+      g2.gain.exponentialRampToValueAtTime(0.0001, now + 0.16);
+      osc2.connect(g2); g2.connect(ctx.destination);
+      osc2.start(now + 0.01); osc2.stop(now + 0.18);
     } catch (e) { /* ignore */ }
   }
   function playAmbulance() {
@@ -434,6 +517,7 @@ window.AUDIO = (function () {
     if (name === 'deduct') { playDeduct(); return; }
     if (name === 'bomb') { playBomb(); return; }
     if (name === 'ambulance') { playAmbulance(); return; }
+    if (name === 'taxStamp') { playTaxStamp(); return; }
     if (name === 'pokeTree') { playPokeTree(); return; }
     if (name === 'pokeBush') { playPokeBush(); return; }
     if (name === 'pokeCloud') { playPokeCloud(); return; }
@@ -506,18 +590,45 @@ window.AUDIO = (function () {
     unlock();
     window.removeEventListener('pointerdown', once);
   }, { passive: true });
+  window.addEventListener('touchstart', function onceTouch() {
+    unlock();
+    window.removeEventListener('touchstart', onceTouch);
+  }, { passive: true });
   window.addEventListener('keydown', function onceKey() {
     unlock();
     window.removeEventListener('keydown', onceKey);
   }, { passive: true });
 
-  // 后续任意手势 / 切回页面时，如果 BGM 仍停着（被策略拦截、被系统暂停等）再温和地补一次
+  // 后续任意手势 / 切回页面 / 页面重新聚焦时，如果 BGM 仍停着（被策略拦截、被系统暂停等）再自动补一次
   window.addEventListener('pointerdown', function () {
-    if (settings.musicOn && currentBgm && bgmEl.paused) safePlay();
+    if (settings.musicOn && currentBgm && bgmEl.paused) autoStartCurrentBgm();
   }, { passive: true });
   document.addEventListener('visibilitychange', function () {
-    if (!document.hidden && settings.musicOn && currentBgm && bgmEl.paused) safePlay();
+    if (!document.hidden && settings.musicOn && currentBgm && bgmEl.paused) autoStartCurrentBgm();
   });
+  window.addEventListener('focus', autoStartCurrentBgm);
+  window.addEventListener('pageshow', autoStartCurrentBgm);
+  document.addEventListener('DOMContentLoaded', autoStartCurrentBgm);
+  window.addEventListener('load', autoStartCurrentBgm);
+
+  // 微信 / 内置 WebView：桥就绪后允许直接自动播放，无需用户点击
+  function onWeixinReady() {
+    unlocked = true;
+    resumeBgmNow();
+  }
+  document.addEventListener('WeixinJSBridgeReady', onWeixinReady, false);
+  if (window.WeixinJSBridge && typeof window.WeixinJSBridge.invoke === 'function') {
+    try { window.WeixinJSBridge.invoke('getNetworkType', {}, onWeixinReady); } catch (e) { /* ignore */ }
+  }
+
+  // 进入登录界面后立即尝试自动播放背景音乐；不依赖用户点击
+  if (DATA && DATA.bgm_menu) {
+    setBgm('bgm_menu');
+    setTimeout(autoStartCurrentBgm, 0);
+    setTimeout(autoStartCurrentBgm, 260);
+    setTimeout(autoStartCurrentBgm, 900);
+    setTimeout(autoStartCurrentBgm, 2200);
+  }
 
   return {
     settings: settings,

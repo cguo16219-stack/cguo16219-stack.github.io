@@ -101,6 +101,9 @@ window.Scene3D = (function () {
   var jailMatMetal = null, jailMatMetalDark = null, jailMatSlab = null, jailMatGold = null, jailMatHit = null;
   var jailGeos = null;
 
+  /* ---- 税收格：大税章盖章压扁动画（提示结束后触发） ---- */
+  var taxStampAsset = null, taxStampFx = null, taxStampLast = null, taxFxBusy = null, taxFreezeRelease = null;
+
   /* ---------------- 场景可点击互动：阻尼弹簧（压缩回弹 + 摇晃 / 飘动） ---------------- */
   var interactTargets = [];
   var interactPickables = [];
@@ -391,7 +394,14 @@ window.Scene3D = (function () {
 
   /* ---------------- utils ---------------- */
   function clamp(v, a, b) { return Math.max(a, Math.min(b, v)); }
+  function easeInCubic(t) { return t * t * t; }
   function easeOutCubic(t) { return 1 - Math.pow(1 - t, 3); }
+  function easeOutElastic(t) {
+    if (t <= 0) return 0;
+    if (t >= 1) return 1;
+    var c4 = (2 * Math.PI) / 3;
+    return Math.pow(2, -10 * t) * Math.sin((t * 10 - 0.75) * c4) + 1;
+  }
   function easeInOutCubic(t) { return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2; }
   function easeOutBack(t) {
     var c1 = 1.70158, c3 = c1 + 1;
@@ -3409,7 +3419,7 @@ window.Scene3D = (function () {
       grp.visible = !players[p].bankrupt;
       scene.add(grp);
       var tok = {
-        group: grp, moving: false, hidden: !!players[p].bankrupt, tile: null,
+        group: grp, moving: false, hidden: !!players[p].bankrupt, tile: null, taxAnim: false,
         idleNext: performance.now() + IDLE_MIN_MS + Math.random() * IDLE_RAND_MS,
         idleStart: 0, idleDur: 0, idleType: null, idleDir: p % 2 ? 1 : -1, idleLast: null
       };
@@ -3472,7 +3482,7 @@ window.Scene3D = (function () {
     g.rotation.set(0, defaultYawForToken(tok), 0);
     if (resetY) g.position.y = (tok.jailed && tok.jailY != null) ? tok.jailY : (TILE_TOP - REST_SINK);
     if (m) {
-      m.model.scale.set(1, 1, 1);
+      if (!tok.taxAnim) m.model.scale.set(1, 1, 1);
       m.leaf.rotation.copy(m.leafBase);
       m.hat.rotation.copy(m.hatBase);
     }
@@ -3525,7 +3535,7 @@ window.Scene3D = (function () {
     }
   }
   function stepIdle(tok, now) {
-    if (!tok || tok.hidden || tok.moving || tok.jailed || !tok.group) return;
+    if (!tok || tok.hidden || tok.moving || tok.jailed || tok.taxAnim || !tok.group) return;
     if (tok.idleStart) {
       var p = (now - tok.idleStart) / tok.idleDur;
       if (p >= 1) {
@@ -3745,16 +3755,599 @@ window.Scene3D = (function () {
     var now = performance.now();
     if (activeIdx >= 0 && tokens[activeIdx] && !tokens[activeIdx].hidden) {
       cancelIdle(tokens[activeIdx], false);
-      if (!tokens[activeIdx].moving) resetIdlePose(tokens[activeIdx], true);
+      if (!tokens[activeIdx].moving && !tokens[activeIdx].taxAnim) resetIdlePose(tokens[activeIdx], true);
       tokens[activeIdx].idleNext = now + IDLE_MIN_MS + Math.random() * IDLE_RAND_MS;
     }
     activeIdx = idx;
     if (idx >= 0 && tokens[idx] && !tokens[idx].hidden) {
       cancelIdle(tokens[idx], false);
-      resetIdlePose(tokens[idx], true);
+      if (!tokens[idx].taxAnim) resetIdlePose(tokens[idx], true);
     }
     if (activeRing) activeRing.visible = (idx >= 0 && tokens[idx] && !tokens[idx].hidden);
     if (activeArrow) activeArrow.visible = (idx >= 0 && tokens[idx] && !tokens[idx].hidden);
+  }
+
+  /* ============================================================
+     v36 税收格：精致大税章
+     收税提示结束后，税章从角色上方旋出 → 下砸 → 将角色按扁 → 停留片刻 → 抬章 → 弹性回弹
+     ============================================================ */
+  var TAX_STAMP_Y0 = 2.56;            // 悬停时章心相对格面的高度
+  var TAX_STAMP_HOLD_Y = 0.255;       // 盖住压扁角色时章心相对格面的高度
+  var TAX_STAMP_SQUASH_Y = 0.20;      // 压扁后的竖向比例
+  var TAX_STAMP_SQUASH_XZ = 1.34;     // 压扁后的横向铺开比例
+  var TAX_STAMP_SEAL_R = 1.08;        // 税章半径（直径约 2.2，明显大于角色、盖住整格）
+
+  function _taxArcText(ctx, text, cx, cy, radius, centerAngle, stepAngle, rotOffset, font, fill, shadow) {
+    var n = text.length;
+    var start = centerAngle - stepAngle * (n - 1) / 2;
+    for (var i = 0; i < n; i++) {
+      var a = start + stepAngle * i;
+      ctx.save();
+      ctx.translate(cx + Math.cos(a) * radius, cy + Math.sin(a) * radius);
+      ctx.rotate(a + rotOffset);
+      ctx.font = font;
+      ctx.textAlign = 'center';
+      ctx.textBaseline = 'middle';
+      if (shadow) {
+        ctx.fillStyle = shadow;
+        ctx.fillText(text.charAt(i), 2, 4);
+      }
+      ctx.fillStyle = fill;
+      ctx.fillText(text.charAt(i), 0, 0);
+      ctx.restore();
+    }
+  }
+
+  function _makeTaxSealTexture() {
+    var S = 1024;
+    var cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    var ctx = cv.getContext('2d');
+    var cx = S / 2, cy = S / 2;
+    var bg = ctx.createRadialGradient(cx - 130, cy - 165, 40, cx, cy, 505);
+    bg.addColorStop(0, '#E25043');
+    bg.addColorStop(0.42, '#C62D33');
+    bg.addColorStop(0.82, '#A11825');
+    bg.addColorStop(1, '#7E0E1B');
+    ctx.save();
+    ctx.beginPath(); ctx.arc(cx, cy, 502, 0, Math.PI * 2); ctx.clip();
+    ctx.fillStyle = bg; ctx.fillRect(0, 0, S, S);
+
+    // 放射暗纹 + 细腻颗粒，让章面有漆印质感
+    for (var r = 0; r < 48; r++) {
+      var a0 = (r / 48) * Math.PI * 2;
+      var a1 = a0 + Math.PI / 80;
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.lineTo(cx + Math.cos(a0) * 520, cy + Math.sin(a0) * 520);
+      ctx.lineTo(cx + Math.cos(a1) * 520, cy + Math.sin(a1) * 520);
+      ctx.closePath();
+      ctx.fillStyle = r % 2 ? 'rgba(255,215,170,0.035)' : 'rgba(50,0,8,0.045)';
+      ctx.fill();
+    }
+    var rnd = mulberry32(20261230);
+    for (var g = 0; g < 900; g++) {
+      var gx = rnd() * S, gy = rnd() * S, gr = 1 + rnd() * 2.2;
+      ctx.beginPath(); ctx.arc(gx, gy, gr, 0, Math.PI * 2);
+      ctx.fillStyle = rnd() > 0.5 ? 'rgba(255,235,200,0.045)' : 'rgba(40,0,5,0.05)';
+      ctx.fill();
+    }
+    // 边缘内阴影
+    var vg = ctx.createRadialGradient(cx, cy, 250, cx, cy, 505);
+    vg.addColorStop(0, 'rgba(0,0,0,0)');
+    vg.addColorStop(0.78, 'rgba(35,0,5,0.02)');
+    vg.addColorStop(1, 'rgba(20,0,3,0.42)');
+    ctx.fillStyle = vg; ctx.fillRect(0, 0, S, S);
+
+    var gold = ctx.createLinearGradient(120, 120, 880, 900);
+    gold.addColorStop(0, '#FFF6CF');
+    gold.addColorStop(0.28, '#FFE08A');
+    gold.addColorStop(0.58, '#E8AE3C');
+    gold.addColorStop(0.82, '#FFE39A');
+    gold.addColorStop(1, '#B9791E');
+    var goldText = ctx.createLinearGradient(0, 200, 0, 820);
+    goldText.addColorStop(0, '#FFFDEB');
+    goldText.addColorStop(0.42, '#FFEBA9');
+    goldText.addColorStop(0.72, '#FFD061');
+    goldText.addColorStop(1, '#E9A934');
+
+    function ring(rad, w, col) {
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.lineWidth = w; ctx.strokeStyle = col; ctx.stroke();
+    }
+    // 多层鎏金环线
+    ring(490, 10, 'rgba(58,3,9,0.62)');
+    ring(478, 12, gold);
+    ring(466, 3.2, 'rgba(255,243,196,0.86)');
+    ring(448, 9, 'rgba(58,3,9,0.54)');
+    ring(441, 6, gold);
+    ring(428, 2.2, 'rgba(255,231,165,0.7)');
+    ring(352, 8, 'rgba(55,2,8,0.58)');
+    ring(344, 5, gold);
+    ring(332, 2, 'rgba(255,227,155,0.62)');
+    ring(300, 2.4, 'rgba(255,225,150,0.48)');
+    // 珠点装饰环
+    for (var d = 0; d < 56; d++) {
+      var da = (d / 56) * Math.PI * 2 - Math.PI / 2;
+      var dx = cx + Math.cos(da) * 407, dy = cy + Math.sin(da) * 407;
+      ctx.beginPath(); ctx.arc(dx, dy, d % 2 ? 3.8 : 5.2, 0, Math.PI * 2);
+      ctx.fillStyle = d % 2 ? 'rgba(255,236,177,0.86)' : '#E2A83C';
+      ctx.fill();
+    }
+    // 弧形铭文
+    var arcFontTop = '800 82px "STKaiti","KaiTi","STSong","SimSun",serif';
+    var arcFontBot = '800 68px "STKaiti","KaiTi","STSong","SimSun",serif';
+    _taxArcText(ctx, '小镇税务局', cx, cy, 378, -Math.PI / 2, 0.135, Math.PI / 2, arcFontTop, goldText, 'rgba(48,0,5,0.72)');
+    _taxArcText(ctx, '完税专用章', cx, cy, 382, Math.PI / 2, -0.14, -Math.PI / 2, arcFontBot, goldText, 'rgba(48,0,5,0.72)');
+    // 两侧星徽
+    function drawStarFill(sx, sy, ro, ri) {
+      function starPath(ox, oy) {
+        ctx.beginPath();
+        for (var k = 0; k < 10; k++) {
+          var rr = k % 2 ? ri : ro, aa = -Math.PI / 2 + k * Math.PI / 5;
+          var px = sx + ox + Math.cos(aa) * rr, py = sy + oy + Math.sin(aa) * rr;
+          if (k === 0) ctx.moveTo(px, py); else ctx.lineTo(px, py);
+        }
+        ctx.closePath();
+      }
+      starPath(2, 4); ctx.fillStyle = 'rgba(45,0,5,0.6)'; ctx.fill();
+      starPath(0, 0); ctx.fillStyle = goldText; ctx.fill();
+    }
+    drawStarFill(cx - 305, cy, 28, 12);
+    drawStarFill(cx + 305, cy, 28, 12);
+    // 中心大“税”字（多层浮雕）
+    var taxFont = '900 294px "STKaiti","KaiTi","STSong","SimSun",serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = taxFont;
+    ctx.fillStyle = 'rgba(42,0,5,0.72)'; ctx.fillText('税', cx + 2, cy + 20);
+    ctx.fillStyle = 'rgba(255,240,190,0.6)'; ctx.fillText('税', cx - 2, cy + 2);
+    ctx.fillStyle = goldText; ctx.fillText('税', cx, cy + 6);
+    ctx.lineWidth = 2.4; ctx.strokeStyle = 'rgba(255,250,224,0.5)'; ctx.strokeText('税', cx - 1, cy + 3);
+    // 下方小字 + 菱形饰线
+    ctx.font = '700 36px "Microsoft YaHei","PingFang SC",sans-serif';
+    ctx.fillStyle = 'rgba(48,0,5,0.55)'; ctx.fillText('依 法 纳 税', cx + 1, cy + 246);
+    ctx.fillStyle = 'rgba(255,236,178,0.9)'; ctx.fillText('依 法 纳 税', cx, cy + 243);
+    function diamond(sx, sy, rr) {
+      ctx.beginPath(); ctx.moveTo(sx, sy - rr); ctx.lineTo(sx + rr, sy); ctx.lineTo(sx, sy + rr); ctx.lineTo(sx - rr, sy); ctx.closePath(); ctx.fill();
+    }
+    ctx.fillStyle = '#F2C25A';
+    diamond(cx - 168, cy + 232, 8); diamond(cx - 148, cy + 232, 4.5);
+    diamond(cx + 168, cy + 232, 8); diamond(cx + 148, cy + 232, 4.5);
+    ctx.restore();
+
+    // 最外圈细高光
+    ctx.beginPath(); ctx.arc(cx, cy, 500, 0, Math.PI * 2);
+    ctx.lineWidth = 6; ctx.strokeStyle = 'rgba(255,226,150,0.65)'; ctx.stroke();
+
+    var tex = new THREE.CanvasTexture(cv);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = maxAniso;
+    return tex;
+  }
+
+  function _makeTaxImprintTexture() {
+    var S = 512;
+    var cv = document.createElement('canvas');
+    cv.width = cv.height = S;
+    var ctx = cv.getContext('2d');
+    var cx = 256, cy = 256;
+    var ink = 'rgba(186,32,38,0.95)';
+    function ring(rad, w, col) {
+      ctx.beginPath(); ctx.arc(cx, cy, rad, 0, Math.PI * 2);
+      ctx.lineWidth = w; ctx.strokeStyle = col; ctx.stroke();
+    }
+    ring(226, 14, 'rgba(186,32,38,0.92)');
+    ring(207, 5, 'rgba(186,32,38,0.86)');
+    ring(178, 2.4, 'rgba(186,32,38,0.72)');
+    _taxArcText(ctx, '小镇税务局', cx, cy, 189, -Math.PI / 2, 0.175, Math.PI / 2, '800 37px "STKaiti","KaiTi","STSong","SimSun",serif', ink, null);
+    _taxArcText(ctx, '完税专用章', cx, cy, 190, Math.PI / 2, -0.18, -Math.PI / 2, '800 31px "STKaiti","KaiTi","STSong","SimSun",serif', ink, null);
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.font = '900 140px "STKaiti","KaiTi","STSong","SimSun",serif';
+    ctx.fillStyle = ink;
+    ctx.fillText('税', cx, cy + 4);
+    ctx.font = '700 19px "Microsoft YaHei","PingFang SC",sans-serif';
+    ctx.fillText('依 法 纳 税', cx, cy + 120);
+    // 做旧缺墨颗粒：更接近真实盖在纸面上的印泥印
+    ctx.globalCompositeOperation = 'destination-out';
+    var rnd = mulberry32(9127);
+    for (var i = 0; i < 180; i++) {
+      var a = rnd() * Math.PI * 2, r = Math.sqrt(rnd()) * 236;
+      var x = cx + Math.cos(a) * r, y = cy + Math.sin(a) * r;
+      ctx.globalAlpha = 0.12 + rnd() * 0.38;
+      ctx.beginPath(); ctx.arc(x, y, 0.6 + rnd() * 2.1, 0, Math.PI * 2); ctx.fill();
+    }
+    ctx.globalAlpha = 0.28; ctx.strokeStyle = '#000'; ctx.lineWidth = 1.1;
+    for (var k = 0; k < 7; k++) {
+      var ka = rnd() * Math.PI * 2, kr = 30 + rnd() * 180;
+      ctx.beginPath();
+      ctx.moveTo(cx + Math.cos(ka) * kr, cy + Math.sin(ka) * kr);
+      ctx.lineTo(cx + Math.cos(ka + 0.18) * (kr + 26), cy + Math.sin(ka + 0.18) * (kr + 26));
+      ctx.stroke();
+    }
+    ctx.globalAlpha = 1;
+    ctx.globalCompositeOperation = 'source-over';
+
+    var tex = new THREE.CanvasTexture(cv);
+    tex.encoding = THREE.sRGBEncoding;
+    tex.anisotropy = maxAniso;
+    return tex;
+  }
+
+  function _buildTaxStampAsset() {
+    var R = TAX_STAMP_SEAL_R;
+    var root = new THREE.Group();
+    root.name = 'TaxStampFx';
+    root.visible = false;
+    scene.add(root);
+
+    var tilt = new THREE.Group();
+    tilt.name = 'TaxStampBody';
+    root.add(tilt);
+
+    var mRed = new THREE.MeshPhysicalMaterial({
+      color: 0xA91B28, roughness: 0.32, metalness: 0.16,
+      clearcoat: 0.56, clearcoatRoughness: 0.24,
+      emissive: 0x3b050a, emissiveIntensity: 0.20, envMapIntensity: 0.55
+    });
+    var mGold = new THREE.MeshStandardMaterial({
+      color: 0xFFD36A, roughness: 0.24, metalness: 0.78,
+      emissive: 0x6b3c06, emissiveIntensity: 0.28, envMapIntensity: 0.9
+    });
+    var mGoldDark = new THREE.MeshStandardMaterial({
+      color: 0xD5962A, roughness: 0.30, metalness: 0.74,
+      emissive: 0x4a2904, emissiveIntensity: 0.20, envMapIntensity: 0.8
+    });
+    var mFace = new THREE.MeshPhysicalMaterial({
+      map: _makeTaxSealTexture(), roughness: 0.28, metalness: 0.16,
+      clearcoat: 0.62, clearcoatRoughness: 0.22, envMapIntensity: 0.8
+    });
+
+    // 厚实的红漆印身
+    var body = new THREE.Mesh(new THREE.CylinderGeometry(R, R + 0.028, 0.19, 64), mRed);
+    body.castShadow = true; body.receiveShadow = false;
+    tilt.add(body);
+    // 章面（独立圆片贴图，保证“税”字方向可精确对齐镜头）
+    var face = new THREE.Mesh(new THREE.CircleGeometry(R - 0.006, 64), mFace);
+    face.rotation.x = -Math.PI / 2;
+    face.position.y = 0.097;
+    tilt.add(face);
+    // 上下鎏金滚边 + 中腰金环
+    function rim(rad, tube, y, mat) {
+      var m = new THREE.Mesh(new THREE.TorusGeometry(rad, tube, 14, 72), mat);
+      m.rotation.x = Math.PI / 2;
+      m.position.y = y;
+      m.castShadow = true;
+      tilt.add(m);
+      return m;
+    }
+    rim(R + 0.004, 0.044, 0.084, mGold);
+    rim(R + 0.018, 0.030, -0.086, mGoldDark);
+    rim(R + 0.014, 0.017, 0.0, mGold);
+    // 环绕金珠
+    var studGeo = new THREE.SphereGeometry(0.052, 12, 10);
+    for (var si = 0; si < 12; si++) {
+      var sa = (si / 12) * Math.PI * 2 + Math.PI / 12;
+      var stud = new THREE.Mesh(studGeo, mGoldDark);
+      stud.position.set(Math.cos(sa) * (R + 0.016), -0.034, Math.sin(sa) * (R + 0.016));
+      stud.scale.set(1, 0.95, 1);
+      stud.castShadow = true;
+      tilt.add(stud);
+    }
+    // 章面外圈的柔光金环
+    var haloMat = new THREE.MeshBasicMaterial({
+      color: 0xFFE08C, transparent: true, opacity: 0,
+      side: THREE.DoubleSide, blending: THREE.AdditiveBlending, depthWrite: false
+    });
+    var halo = new THREE.Mesh(new THREE.RingGeometry(R + 0.072, R + 0.118, 72), haloMat);
+    halo.rotation.x = -Math.PI / 2;
+    halo.position.y = 0.106;
+    tilt.add(halo);
+
+    // 印在格面上的红色完税印迹（随停留渐隐）
+    var impMat = new THREE.MeshBasicMaterial({
+      map: _makeTaxImprintTexture(), transparent: true, opacity: 0, depthWrite: false,
+      polygonOffset: true, polygonOffsetFactor: -3, polygonOffsetUnits: -3, side: THREE.DoubleSide
+    });
+    var imprint = new THREE.Mesh(new THREE.PlaneGeometry(2.46, 2.46), impMat);
+    imprint.rotation.x = -Math.PI / 2;
+    imprint.position.y = 0.022;
+    imprint.visible = false;
+    imprint.renderOrder = 2;
+    root.add(imprint);
+
+    // 撞击扩散双环
+    var shockRings = [];
+    for (var sr = 0; sr < 2; sr++) {
+      var sm = new THREE.MeshBasicMaterial({
+        color: sr === 0 ? 0xFFE08C : 0xFFF3D0, transparent: true, opacity: 0,
+        depthWrite: false, side: THREE.DoubleSide
+      });
+      var sMesh = new THREE.Mesh(new THREE.RingGeometry(sr === 0 ? 0.68 : 0.90, sr === 0 ? 0.81 : 0.96, 56), sm);
+      sMesh.rotation.x = -Math.PI / 2;
+      sMesh.position.y = 0.03 + sr * 0.008;
+      sMesh.visible = false;
+      sMesh.renderOrder = 3;
+      root.add(sMesh);
+      shockRings.push({ mesh: sMesh, mat: sm });
+    }
+
+    // 撞击飞溅的鎏金纸屑 / 星屑
+    var burst = [];
+    var bGeo = new THREE.OctahedronGeometry(0.075, 0);
+    var bMats = [
+      new THREE.MeshBasicMaterial({ color: 0xFFD86B }),
+      new THREE.MeshBasicMaterial({ color: 0xFFF1BC }),
+      new THREE.MeshBasicMaterial({ color: 0xF2594B })
+    ];
+    for (var bi = 0; bi < 14; bi++) {
+      var bm = new THREE.Mesh(bGeo, bMats[bi % 3]);
+      bm.visible = false;
+      root.add(bm);
+      burst.push({ mesh: bm, ux: 0, uz: 0, r0: 0, dist: 0, vy: 0, spin: 0, size: 1 });
+    }
+
+    return {
+      root: root, tilt: tilt, faceMat: mFace, goldMat: mGold, goldDarkMat: mGoldDark,
+      halo: halo, imprint: imprint, shockRings: shockRings, burst: burst
+    };
+  }
+
+  function _resetTaxStampAsset(a) {
+    a.root.visible = true;
+    a.tilt.visible = true;
+    a.tilt.position.y = TAX_STAMP_Y0 + 0.98;
+    a.tilt.scale.setScalar(0.22);
+    a.tilt.rotation.set(0.24, 0.28, -0.42);
+    a.halo.material.opacity = 0;
+    a.halo.scale.setScalar(1);
+    a.imprint.visible = false;
+    a.imprint.material.opacity = 0;
+    a.imprint.scale.setScalar(0.74);
+    for (var i = 0; i < a.shockRings.length; i++) {
+      a.shockRings[i].mesh.visible = false;
+      a.shockRings[i].mat.opacity = 0;
+      a.shockRings[i].mesh.scale.setScalar(1);
+    }
+    for (var j = 0; j < a.burst.length; j++) a.burst[j].mesh.visible = false;
+  }
+
+  function _playTaxImpactFx(a) {
+    a.imprint.visible = true;
+    a.imprint.material.opacity = 0;
+    a.imprint.scale.setScalar(0.74);
+
+    // 印泥印迹：迅速盖实，停留到抬章后渐隐（保证压扁阶段仍能看到红色完税印迹）
+    tween(1.55, function (e, p) {
+      if (!a.imprint.visible) return;
+      var io = p < 0.07 ? (p / 0.07) : (p < 0.55 ? 1 : Math.pow(1 - (p - 0.55) / 0.45, 1.45));
+      a.imprint.material.opacity = io * 0.88;
+      var is = 0.72 + 0.38 * easeOutCubic(Math.min(1, p / 0.28));
+      a.imprint.scale.setScalar(is);
+      if (p >= 0.999) { a.imprint.visible = false; a.imprint.material.opacity = 0; }
+    }, null);
+
+    // 双环冲击波
+    for (var i = 0; i < a.shockRings.length; i++) {
+      a.shockRings[i].mesh.visible = true;
+      a.shockRings[i].mat.opacity = 0;
+    }
+    tween(0.50, function (e, p) {
+      for (var k = 0; k < a.shockRings.length; k++) {
+        var rr = a.shockRings[k];
+        var pp = clamp((p - k * 0.10) / (1 - k * 0.10), 0, 1);
+        if (pp <= 0 || pp >= 1) { rr.mesh.visible = false; rr.mat.opacity = 0; continue; }
+        rr.mesh.visible = true;
+        var rs = (k ? 0.82 : 0.62) + (k ? 1.45 : 1.55) * easeOutCubic(pp);
+        rr.mesh.scale.set(rs, rs, rs);
+        rr.mat.opacity = (k ? 0.52 : 0.80) * Math.pow(1 - pp, 1.45);
+      }
+    }, null);
+
+    // 金屑迸溅
+    for (var b = 0; b < a.burst.length; b++) {
+      var it = a.burst[b];
+      var ang = (b / a.burst.length) * Math.PI * 2 + (Math.random() - 0.5) * 0.45;
+      it.ux = Math.cos(ang); it.uz = Math.sin(ang);
+      it.r0 = 0.74 + Math.random() * 0.24;
+      it.dist = 0.62 + Math.random() * 0.86;
+      it.vy = 1.18 + Math.random() * 1.02;
+      it.spin = 3 + Math.random() * 7;
+      it.size = 0.65 + Math.random() * 0.8;
+      it.mesh.visible = true;
+      it.mesh.position.set(it.ux * it.r0, 0.14, it.uz * it.r0);
+      it.mesh.rotation.set(0, 0, 0);
+      it.mesh.scale.setScalar(it.size);
+    }
+    tween(0.64, function (e, p) {
+      var k = 1 - Math.pow(1 - p, 2.2);
+      for (var q = 0; q < a.burst.length; q++) {
+        var bt = a.burst[q];
+        if (!bt.mesh.visible) continue;
+        var rad = bt.r0 + bt.dist * k;
+        var by = Math.max(0.04, 0.14 + bt.vy * p - 1.55 * p * p);
+        bt.mesh.position.set(bt.ux * rad, by, bt.uz * rad);
+        var sc = bt.size * Math.max(0, 1 - Math.pow(p, 1.8));
+        bt.mesh.scale.set(sc * 1.25, sc * 0.72, sc * 1.25);
+        bt.mesh.rotation.x = bt.spin * p;
+        bt.mesh.rotation.z = bt.spin * 0.7 * p;
+        if (p >= 0.999) bt.mesh.visible = false;
+      }
+    }, null);
+  }
+
+  function _taxSetPhase(fx, phase) {
+    if (!fx) return;
+    fx.phase = phase;
+    fx.phases.push({ phase: phase, t: Math.round(performance.now() - fx.startedAt) });
+  }
+
+  async function _runTaxStamp(idx, opts) {
+    opts = opts || {};
+    // 调试用慢放系数（默认 1 倍速；正常游戏流程不会传入）
+    var stampSlow = Math.max(0.25, Math.min(12, Number(opts.slow) || 1));
+    function stampDur(sec) { return sec * stampSlow; }
+    var tok = tokens[idx];
+    if (!tok || !tok.group || tok.hidden) return;
+    var m = tok.group.userData.mascot;
+    if (!m || !m.model) return;
+    if (!taxStampAsset) taxStampAsset = _buildTaxStampAsset();
+    var a = taxStampAsset;
+    var g = tok.group;
+    var groundY = TILE_TOP;
+    var px = g.position.x, pz = g.position.z;
+
+    cancelInteractionRoot(g);
+    cancelIdle(tok, false);
+    tok.idleStart = 0; tok.idleDur = 0; tok.idleType = null;
+    tok.taxAnim = true;
+    m.model.scale.set(1, 1, 1);
+    if (!tok.moving && !tok.jailed) {
+      g.position.y = TILE_TOP - REST_SINK;
+      g.rotation.z = 0;
+    }
+
+    _resetTaxStampAsset(a);
+    a.root.position.set(px, groundY, pz);
+    a.root.rotation.y = Math.PI / 2 - viewAz;
+
+    var freezeAt = opts.freezeAt || null;
+    var fx = {
+      idx: idx, token: tok, phase: 'appear', startedAt: performance.now(),
+      amount: Number(opts.amount) || 0, label: opts.label || '', frozen: false,
+      phases: [{ phase: 'appear', t: 0 }], maxSquash: 0, minScaleY: 1, maxScaleXZ: 1
+    };
+    taxStampFx = fx;
+    function stampFreeze(phase) {
+      if (freezeAt !== phase) return Promise.resolve();
+      fx.frozen = true;
+      return new Promise(function (resolve) {
+        taxFreezeRelease = function () { fx.frozen = false; taxFreezeRelease = null; resolve(); };
+      });
+    }
+
+    function setSquash(sy, sxz) {
+      // 记录压扁极值，便于回归检查
+      if (sy < fx.minScaleY) fx.minScaleY = sy;
+      if (sxz > fx.maxScaleXZ) fx.maxScaleXZ = sxz;
+      if (!tokens[idx] || tokens[idx] !== tok) return;
+      m.model.scale.set(sxz, sy, sxz);
+    }
+
+    try {
+      // 1) 旋出悬停
+      await tween(stampDur(0.30), function (e, p) {
+        var s = 0.22 + 0.78 * easeOutBack(clamp(p / 0.82, 0, 1));
+        a.tilt.scale.setScalar(s);
+        a.tilt.position.y = TAX_STAMP_Y0 + (1 - easeOutCubic(p)) * 0.98;
+        a.tilt.rotation.x = 0.24 * (1 - easeOutCubic(p)) + 0.10 * Math.sin(p * Math.PI);
+        a.tilt.rotation.z = -0.42 * (1 - easeOutCubic(p)) + 0.14 * Math.sin(p * Math.PI);
+        a.tilt.rotation.y = 0.28 * (1 - easeOutCubic(p));
+      }, null);
+      await stampFreeze('appear');
+
+      // 2) 下砸 + 同步压扁（碰撞前最后 40% 才真正压下去）
+      _taxSetPhase(fx, 'slam');
+      var squashDone = tween(stampDur(0.185), function (e, p) {
+        var k = clamp((p - 0.58) / 0.42, 0, 1);
+        k = k * k * (3 - 2 * k);
+        setSquash(1 - (1 - TAX_STAMP_SQUASH_Y) * k, 1 + (TAX_STAMP_SQUASH_XZ - 1) * k);
+      }, null);
+      await tween(stampDur(0.185), function (e, p) {
+        var q = easeInCubic(p);
+        a.tilt.position.y = TAX_STAMP_Y0 + (TAX_STAMP_HOLD_Y - TAX_STAMP_Y0) * q;
+        a.tilt.scale.setScalar(1 + 0.07 * q);
+        var align = clamp((p - 0.55) / 0.45, 0, 1);
+        a.tilt.rotation.x = 0.10 * (1 - align);
+        a.tilt.rotation.z = 0.14 * (1 - align);
+        a.tilt.rotation.y = 0;
+      }, null);
+      await squashDone;
+      setSquash(TAX_STAMP_SQUASH_Y, TAX_STAMP_SQUASH_XZ);
+      a.tilt.scale.setScalar(1.07);
+      a.tilt.rotation.set(0, 0, 0);
+
+      // 撞击瞬间：格子下沉 + 音效 + 印迹/冲击环/金屑
+      if (tok.tile != null) pressTile(tok.tile, 1.35);
+      if (window.AUDIO && window.AUDIO.sfx) window.AUDIO.sfx('taxStamp');
+      _playTaxImpactFx(a);
+      await stampFreeze('slam');
+
+      // 3) 按住停留：章身与压扁角色各带一点阻尼余震
+      _taxSetPhase(fx, 'pressed');
+      await tween(stampDur(0.46), function (e, p) {
+        var settle = -0.018 * Math.exp(-p * 7) * Math.cos(p * 22);
+        a.tilt.position.y = TAX_STAMP_HOLD_Y + settle;
+        a.tilt.scale.setScalar(1.07 - 0.015 * (1 - Math.exp(-p * 8)));
+        var jig = 0.012 * Math.exp(-p * 6) * Math.cos(p * 26);
+        setSquash(TAX_STAMP_SQUASH_Y + jig, TAX_STAMP_SQUASH_XZ - jig * 0.5);
+      }, null);
+      a.tilt.position.y = TAX_STAMP_HOLD_Y;
+      a.tilt.scale.setScalar(1.055);
+      setSquash(TAX_STAMP_SQUASH_Y, TAX_STAMP_SQUASH_XZ);
+      await stampFreeze('pressed');
+
+      // 4) 抬章旋起并缩小隐身，露出被压扁的角色
+      _taxSetPhase(fx, 'lift');
+      await tween(stampDur(0.32), function (e, p) {
+        var q = easeInCubic(p);
+        a.tilt.position.y = TAX_STAMP_HOLD_Y + 2.30 * q;
+        a.tilt.scale.setScalar(1.055 - 0.86 * q);
+        a.tilt.rotation.x = 0.34 * q;
+        a.tilt.rotation.z = -0.44 * q;
+        a.tilt.rotation.y = 0.36 * q;
+      }, null);
+      a.root.visible = false;
+
+      // 5) 压扁状态停留「一会」，让玩家看清再回弹
+      _taxSetPhase(fx, 'flat');
+      await stampFreeze('flat');
+      await sleep(Math.round(340 * stampSlow));
+
+      // 6) 弹性回弹恢复正常（带一点拉长再收稳的卡通弹性）
+      _taxSetPhase(fx, 'rebound');
+      await tween(stampDur(0.62), function (e, p) {
+        var el = easeOutElastic(p);
+        setSquash(
+          TAX_STAMP_SQUASH_Y + (1 - TAX_STAMP_SQUASH_Y) * el,
+          TAX_STAMP_SQUASH_XZ + (1 - TAX_STAMP_SQUASH_XZ) * el
+        );
+      }, null);
+      setSquash(1, 1);
+      _taxSetPhase(fx, 'done');
+    } finally {
+      if (tokens[idx] === tok) m.model.scale.set(1, 1, 1);
+      a.root.visible = false;
+      a.halo.material.opacity = 0;
+      a.imprint.visible = false;
+      a.imprint.material.opacity = 0;
+      for (var i = 0; i < a.shockRings.length; i++) {
+        a.shockRings[i].mesh.visible = false;
+        a.shockRings[i].mat.opacity = 0;
+      }
+      for (var j = 0; j < a.burst.length; j++) a.burst[j].mesh.visible = false;
+      tok.taxAnim = false;
+      if (tokens[idx] === tok && !tok.hidden && !tok.jailed && !tok.moving) {
+        resetIdlePose(tok, true);
+        tok.idleNext = performance.now() + IDLE_MIN_MS + Math.random() * IDLE_RAND_MS;
+      }
+      taxStampLast = {
+        idx: idx, label: fx.label, amount: fx.amount,
+        totalMs: Math.round(performance.now() - fx.startedAt),
+        phases: fx.phases, minScaleY: +fx.minScaleY.toFixed(4), maxScaleXZ: +fx.maxScaleXZ.toFixed(4)
+      };
+      if (taxStampFx === fx) { taxStampFx = null; taxFreezeRelease = null; }
+    }
+  }
+
+  function releaseTaxStamp() {
+    if (taxFreezeRelease) taxFreezeRelease();
+  }
+
+  function playTaxStamp(idx, opts) {
+    // 串行执行，避免极端情况下多次落税章互相打断
+    var run = function () { return _runTaxStamp(idx, opts); };
+    taxFxBusy = (taxFxBusy || Promise.resolve()).then(run, run);
+    return taxFxBusy;
   }
 
   /* ---------------- state sync ---------------- */
@@ -4200,6 +4793,18 @@ window.Scene3D = (function () {
     if (viewDirty) applyView();
 
     var t = now / 1000;
+    // 大税章：章面始终对齐当前镜头方位（中键旋转视角时“税”字也保持正立）+ 金环微光...
+    if (taxStampAsset && taxStampFx) {
+      var taxA = taxStampAsset;
+      taxA.root.rotation.y = Math.PI / 2 - viewAz;
+      var taxGlowPhase = taxStampFx.phase === 'appear' || taxStampFx.phase === 'slam' || taxStampFx.phase === 'pressed';
+      taxA.halo.material.opacity = taxGlowPhase ? (0.34 + 0.14 * Math.sin(t * 8.5)) : 0;
+      var hsc = 1 + 0.025 * Math.sin(t * 6.4);
+      taxA.halo.scale.set(hsc, hsc, hsc);
+      var gEm = 0.26 + 0.10 * Math.sin(t * 6.2);
+      taxA.goldMat.emissiveIntensity = gEm;
+      taxA.goldDarkMat.emissiveIntensity = gEm * 0.72;
+    }
     // 云朵：像 v13 一样绕圆岛缓慢公转 + 上下起伏 + 自身轻转（位置由 cloudLoop 每帧写入，点击互动只叠加弹性形变）
     if (cloudItems.length) {
       for (var ci = 0; ci < cloudItems.length; ci++) {
@@ -4285,7 +4890,7 @@ window.Scene3D = (function () {
     var restY = TILE_TOP - REST_SINK;
     if (activeIdx >= 0 && tokens[activeIdx] && !tokens[activeIdx].hidden) {
       var tk = tokens[activeIdx];
-      if (!tk.moving && !tk.layoutTweening) {
+      if (!tk.moving && !tk.layoutTweening && !tk.taxAnim) {
         if (tk.jailed) {
           // 关在笼中：不上下浮动，站在所在楼层高度
           if (tk.jailY != null) tk.group.position.y = tk.jailY;
@@ -4304,9 +4909,11 @@ window.Scene3D = (function () {
         activeRing.rotation.z = t * 1.2;
       }
       if (activeArrow) {
-        activeArrow.visible = true;
-        activeArrow.position.set(tk.group.position.x, tk.group.position.y + TOKEN_MODEL_H + 0.24 + Math.sin(t * 3.4) * 0.1, tk.group.position.z);
-        activeArrow.rotation.y = t * 1.2;
+        activeArrow.visible = !tk.taxAnim;
+        if (!tk.taxAnim) {
+          activeArrow.position.set(tk.group.position.x, tk.group.position.y + TOKEN_MODEL_H + 0.24 + Math.sin(t * 3.4) * 0.1, tk.group.position.z);
+          activeArrow.rotation.y = t * 1.2;
+        }
       }
     } else if (activeRing) {
       activeRing.visible = false;
@@ -4902,6 +5509,42 @@ window.Scene3D = (function () {
       };
     },
     animateAmbulance: animateAmbulance,
+    playTaxStamp: playTaxStamp,
+    prewarmTaxStamp: function () {
+      if (!taxStampAsset) taxStampAsset = _buildTaxStampAsset();
+      // 预编译材质着色器，避免提示关闭后首次显示税章时卡顿
+      try { if (renderer && scene && camera && renderer.compile) renderer.compile(scene, camera); } catch (e) { /* ignore */ }
+    },
+    releaseTaxStamp: releaseTaxStamp,
+    getTaxStampDebug: function () {
+      var act = taxStampFx;
+      var asset = taxStampAsset;
+      return {
+        active: !!act,
+        frozen: !!(act && act.frozen),
+        phase: act ? act.phase : (taxStampLast ? 'done' : 'idle'),
+        idx: act ? act.idx : (taxStampLast ? taxStampLast.idx : -1),
+        stampVisible: !!(asset && asset.root.visible),
+        stampY: asset ? +asset.tilt.position.y.toFixed(3) : 0,
+        stampScale: asset ? +asset.tilt.scale.x.toFixed(3) : 0,
+        stampYaw: asset ? +asset.root.rotation.y.toFixed(4) : 0,
+        haloOpacity: asset ? +asset.halo.material.opacity.toFixed(3) : 0,
+        imprintVisible: !!(asset && asset.imprint.visible),
+        imprintOpacity: asset ? +asset.imprint.material.opacity.toFixed(3) : 0,
+        tokens: tokens.map(function (tk, i) {
+          var mm = tk.group && tk.group.userData.mascot ? tk.group.userData.mascot.model : null;
+          return {
+            idx: i, taxAnim: !!tk.taxAnim, moving: !!tk.moving, hidden: !!tk.hidden,
+            scaleX: mm ? +mm.scale.x.toFixed(4) : 0,
+            scaleY: mm ? +mm.scale.y.toFixed(4) : 0,
+            scaleZ: mm ? +mm.scale.z.toFixed(4) : 0,
+            groupY: tk.group ? +tk.group.position.y.toFixed(4) : 0,
+            idleType: tk.idleType || null
+          };
+        }),
+        last: taxStampLast ? JSON.parse(JSON.stringify(taxStampLast)) : null
+      };
+    },
     getMoveDebug: function () { return JSON.parse(JSON.stringify(lastMoveRec)); },
     _setMotionScale: function (s) { motionTimeScale = Math.max(1, Math.min(12, Number(s) || 1)); return motionTimeScale; },
     getTokenAnchor: getTokenAnchor,
