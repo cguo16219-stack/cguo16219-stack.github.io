@@ -1,0 +1,56 @@
+name: Sync formal release bundle
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - '.github/workflows/sync-release.yml'
+
+permissions:
+  contents: write
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Wait for build-assets workflow to settle
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHA="${{ github.sha }}"
+          for i in $(seq 1 72); do
+            status=$(curl -s -H "Authorization: Bearer $GH_TOKEN" "https://api.github.com/repos/${{ github.repository }}/actions/workflows/build-assets.yml/runs?per_page=20" | python3 -c "import sys,json; d=json.load(sys.stdin); rs=[r for r in d.get('workflow_runs',[]) if r.get('head_sha')=='$SHA']; print(rs[0].get('status','pending') if rs else 'pending')")
+            echo "build-assets status: $status (try $i)"
+            if [ "$status" = "completed" ]; then break; fi
+            if [ "$status" = "pending" ] && [ "$i" -ge 12 ]; then break; fi
+            sleep 5
+          done
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+      - name: Sync release bundle
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 4 -A "Mozilla/5.0" "https://aka.doubaocdn.com/s/GyOPDeMkIc" -o /tmp/release-bundle.zip
+          ls -l /tmp/release-bundle.zip
+          python3 -c "import zipfile; z=zipfile.ZipFile('/tmp/release-bundle.zip'); print([(i.filename,i.file_size) for i in z.infolist()])"
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          for attempt in 1 2 3 4 5; do
+            git fetch origin main
+            git reset --hard origin/main
+            python3 -c "import zipfile; zipfile.ZipFile('/tmp/release-bundle.zip').extractall('.')"
+            git add index.html js/audio.js js/game.js js/scene3d.js
+            if git diff --cached --quiet; then
+              echo "No changes to commit."
+              exit 0
+            fi
+            git commit -m "release: publish formal v38 [skip ci]"
+            if git push origin HEAD:main; then
+              echo "Release assets pushed."
+              exit 0
+            fi
+            sleep 12
+          done
+          exit 1
