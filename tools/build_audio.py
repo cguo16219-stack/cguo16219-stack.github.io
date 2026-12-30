@@ -277,6 +277,26 @@ def celesta_note(midi, dur=1.0, amp=0.13, pan=0.0):
     return pan_stereo(w * env * amp, pan)
 
 
+def piano_note(midi, dur=1.0, amp=0.10, pan=0.0, bright=0.5):
+    """Light acoustic piano: quick hammer attack, warm decay, a few inharmonic partials."""
+    n = max(8, int(dur * SR))
+    t = np.arange(n) / SR
+    f = hz(midi)
+    dec = max(0.38, dur * 0.85)
+    w = np.zeros(n, dtype=np.float64)
+    # mild inharmonicity makes it read more like a real piano than a sine bell
+    partials = [(1, 1.0, 1.0), (2, 0.36 * (0.65 + 0.7 * bright), 0.58),
+                (3, 0.17 * bright, 0.40), (4, 0.08 * bright, 0.28),
+                (5, 0.045 * bright, 0.20), (6, 0.022 * bright, 0.14)]
+    for k, a, dscale in partials:
+        inh = np.sqrt(1.0 + 0.00022 * k * k)
+        w += a * np.sin(2 * np.pi * f * inh * t + 0.15 * k) * np.exp(-t / (dec * dscale))
+    # soft hammer/body thump at the attack, keeps it light and rounded
+    w += 0.045 * np.sin(2 * np.pi * min(180.0, f * 0.5) * t) * np.exp(-t / 0.035)
+    env = smooth_env(n, 0.0035, min(0.085, dur * 0.28))
+    return pan_stereo(w * env * amp, pan)
+
+
 def warm_pad_note(midi, dur, amp=0.06, attack=0.28, release=0.45, pan=0.0, harm=5):
     n = max(8, int(dur * SR))
     t = np.arange(n) / SR
@@ -740,6 +760,24 @@ def build_game():
         add_wrap(buf, (b0 + 1.0) * beat, perc["tamb"], gain=0.042)
         add_wrap(buf, (b0 + 3.0) * beat, perc["tamb"], gain=0.052)
         add_wrap(buf, (b0 + 2.5) * beat, wood, gain=0.040)
+
+        # 间歇性钢琴伴奏：每 4 小节只出现 2 小节，轻巧反拍和弦 + 少量左手根音，保持空气感
+        if bi % 4 in (2, 3):
+            # left hand: soft root on beats 1 and 3
+            for off, dur_b, amp_p in [(0.0, 0.78, 0.052), (2.0, 0.66, 0.038)]:
+                p = piano_note(ch["bass"] + 12, dur_b * beat, amp=amp_p, pan=-0.10, bright=0.36)
+                add_wrap(buf, (b0 + off) * beat, p, gain=1.0)
+            # right hand: short offbeat chords, like a light skipping comp
+            for off in (0.5, 1.5, 2.5, 3.5):
+                chord_notes = ch["pad"][1:4]
+                for ci, m in enumerate(chord_notes):
+                    p = piano_note(m, 0.34 * beat, amp=0.031, pan=0.08 + 0.04 * ci, bright=0.46)
+                    add_wrap(buf, (b0 + off) * beat, p, gain=1.0)
+            # every second piano bar adds a tiny descending pickup into the next phrase
+            if bi % 4 == 3:
+                for pi, m in enumerate(reversed(ch["arp"][1:4])):
+                    p = piano_note(m + 12, 0.25 * beat, amp=0.027, pan=0.16, bright=0.44)
+                    add_wrap(buf, (b0 + 3.0 + pi * 0.25) * beat, p, gain=1.0)
 
     # 钢片琴主旋律 + 轻弦乐影子，并把旋律做一点八度拨弦点缀
     for (bar, bt, midi, d) in GAME_MELODY:
