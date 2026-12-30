@@ -69,11 +69,15 @@ jobs:
             exit 1
           fi
 
-      - name: Download runtime libraries
+      - name: Ensure runtime libraries
         run: |
           mkdir -p lib
-          curl -fsSL "https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js" -o lib/three.min.js
-          curl -fsSL "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" -o lib/peerjs.min.js
+          [ -f lib/three.min.js ] || curl -fsSL --retry 4 --retry-delay 3 "https://cdn.jsdelivr.net/npm/three@0.147.0/build/three.min.js" -o lib/three.min.js
+          [ -f lib/peerjs.min.js ] || curl -fsSL --retry 4 --retry-delay 3 "https://cdn.jsdelivr.net/npm/peerjs@1.5.4/dist/peerjs.min.js" -o lib/peerjs.min.js
+          ls -la lib
+
+      - name: Copy runtime libraries from repo snapshot
+        run: |
           ls -la lib
 
       - name: Syntax check
